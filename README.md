@@ -1,0 +1,250 @@
+# mali-native
+
+Native Mali GPU acceleration for **[Chard](https://github.com/shadowed1/Chard)** (by [shadowed1](https://github.com/shadowed1)),
+the Linux chroot for ChromeOS, on ARM64 Chromebooks (Chard Arch): Vulkan, OpenGL (Zink) and Windows games through Steam/Proton (DXVK,
+vkd3d-proton, WineD3D) run directly on ChromeOS's proprietary libmali driver
+(`/dev/mali0`), not through Venus/virgl virtualization.
+
+Nothing replaces the default: Venus/virgl stay the system default and the native stack is
+used only by programs started through the wrappers (`mali-vk`, `mali-gl`, `mali-proton`, ...).
+
+> **This is an add-on, not a replacement for Chard.** Chard does all the groundwork: the
+> chroot, its sommelier/Xwayland integration ([chardonnay](https://github.com/shadowed1/chardonnay)),
+> audio, mouse capture, Steam ARM64 installation and the patched bwrap
+> ([bubblepatch](https://github.com/shadowed1/bubblepatch)). This repository only adds the
+> native Mali GPU stack on top of it. All credit for Chard goes to shadowed1 and its
+> contributors (see **Credits**).
+
+## Tested hardware
+
+| | |
+|---|---|
+| Tested | MediaTek MT8196, **Mali-G925-Immortalis** (CSF), libmali **r51p0**, ChromeOS 16883, Chard 0.50 (Arch, glibc 2.43, Mesa 26) |
+| Untested | any other Mali Chromebook |
+
+libmali is **not** shipped in this repository: `tools/install.sh vk` makes a patched copy of
+the machine's own `/opt/libmali/libmali.so.*`, so it always matches the local GPU and
+ChromeOS version. The loading fixes (vk/) and the WSI layer (wsi/) are generic. Most
+workarounds in `compat-layer/` target behaviour measured on r51p0 / G925 (missing features,
+driver crashes) and may be unnecessary, or need adjusting, with another GPU or libmali version.
+Check with `tools/run-tests.sh` first.
+
+## How it works
+
+```
+Vulkan app ──────────────┐
+                         ├─> Vulkan loader ─> WSI layer ─> compat layer ─> dmabuf-export layer ─> libmali copy ─> /dev/mali0
+OpenGL app ─> Mesa Zink ─┘                    (wsi/)       (compat-layer/)  (opt-in)              (vk/)
+```
+- WSI layer: Wayland/X11 surfaces and swapchains (libmali only has headless surfaces).
+- compat layer: features that Zink, DXVK and vkd3d-proton require but libmali lacks, BC
+  texture emulation, workarounds for driver crashes, safety (exit on GPU fault).
+- ChromeOS libmali cannot be loaded by Arch's glibc as is and has no Wayland/X11 surface
+  support. `vk/` patches a private copy, `wsi/` adds the window system support.
+- The ICD and the layers live in `/usr/local/lib/mali-native/` and are **never** registered
+  system-wide. The wrappers set `VK_DRIVER_FILES` / `VK_ADD_IMPLICIT_LAYER_PATH` for one process.
+
+## Repository layout
+
+| Directory | Content | Installed to |
+|---|---|---|
+| `vk/` | libmali patcher (`install-mali-native.sh`, `add_dt_relr_abi.py`), `mali-vk` wrapper | `/usr/local/lib/mali-native/`, `/usr/local/bin/mali-vk` |
+| `wsi/` | Vulkan WSI layer: Sky1-Linux/vulkan-wsi-layer + ChromeOS exo patches, prebuilt `.so` | `/usr/local/lib/mali-native/layers/` |
+| `compat-layer/` | `VK_LAYER_mali_compat` (C source, prebuilt `.so`, tests) | `/usr/local/lib/mali-native/layers/` |
+| `dmabuf-export/` | `VK_LAYER_MALI_dmabuf_export`, experimental, off by default | `/usr/local/lib/mali-native/layers/` |
+| `gl/` | `mali-gl` wrapper (OpenGL/GLES via Zink) | `/usr/local/bin/mali-gl` |
+| `steam/` | Steam launcher, game wrappers, memory watchdog, sommelier patcher, bwrap | `~/test_steam_mali.sh`, `/usr/local/bin/` |
+| `lmstudio/` | LM Studio Vulkan runtime (llama.cpp) + shims | `~/.lmstudio/`, `~/Applications/` |
+| `vkmark/` | build script for a fixed vkmark (needed by the tests) | `~/.local/` |
+| `tools/` | `install.sh`, `run-tests.sh`, `check-installed.sh`, `run-bench.sh`, `promote.sh` | — |
+| `benchmarks/`, `docs/` | benchmark sources/results, performance notes | — |
+
+Each component directory has its own `README.md` with the technical details.
+
+## Quick start: complete setup
+
+What a new user does, in order. Steam ARM64 is installed by Chard's installer, not by this
+repository; Proton is installed from Steam (step 4).
+
+1. Chromebook in developer mode with [Chard](https://github.com/shadowed1/Chard) **Arch** installed (its installer also installs
+   Steam ARM64 and bubblepatch).
+2. Packages, clone, libmali, tests, stack: the commands in **Installation** below
+   (`tools/install.sh vk`, `sh vkmark/build-vkmark.sh`, `tools/run-tests.sh`, `tools/install.sh all`).
+3. Check that Chard installed Steam ARM64 (`~/.local/share/Steam/steamrtarm64/steam`) and
+   bubblepatch (`/usr/local/bubblepatch/bin/bwrap`); if not, see `steam/INSTALL-steam.md`.
+4. Start Steam with `~/test_steam_mali.sh` (from now on, always this launcher), install
+   **Proton Experimental (ARM64)** and set it as the compatibility tool for Windows games.
+5. For each Windows game, set its launch option once (Steam > game > Properties >
+   Launch options): `mali-vkd3d %command%` (DX12), `mali-dxvk %command%` or
+   `mali-proton %command%` (DX9-11, try DXVK first, WineD3D if it fails). Native Vulkan games
+   need nothing. Table in **Usage > Steam**.
+6. Enable `chrome://flags/#exo-pointer-lock` in ChromeOS and reboot (mouse capture in games).
+7. Optional: `tools/install.sh lmstudio` (`lmstudio/README.md`).
+
+## Requirements
+
+- ARM64 Chromebook with a Mali GPU, developer mode, [Chard](https://github.com/shadowed1/Chard) Arch installed (it provides the
+  chroot, `sommelier`, Xwayland, Steam ARM64 and `/usr/local/bubblepatch/bin/bwrap`).
+- In the chroot: `/dev/mali0` read/write, `/dev/dma_heap/system` (group `ml-core`),
+  `/run/chrome/wayland-0` (exo), passwordless `sudo -n`, ChromeOS files under `/opt`
+  (`/opt/libmali/libmali.so.*`, `/opt/usr/lib64/libc++.so.1.0`, `libc++abi.so.1.0`).
+- For games: Steam ARM64 (from Chard) and Proton Experimental (ARM64).
+
+## Installation
+
+```sh
+# 1. Packages
+sudo pacman -S --needed git base-devel cmake ninja meson python patchelf pkgconf curl \
+    wayland wayland-protocols libdrm libxcb libx11 libxrandr xcb-util xcb-util-keysyms \
+    vulkan-icd-loader vulkan-tools shaderc spirv-tools glslang mesa mesa-utils \
+    xorg-xwayland xorg-xdpyinfo xorg-xwininfo xorg-xwd
+
+# 2. Repository
+git clone https://github.com/krousseau19/mali-native.git ~/mali-native && cd ~/mali-native
+
+# 3. libmali (patched copy of /opt/libmali) + mali-vk, then vkmark (used by the tests)
+tools/install.sh vk
+sh vkmark/build-vkmark.sh
+
+# 4. Test, then install everything else
+tools/run-tests.sh            # all lines must be OK (add --with-dri3 for the DRI3 tests)
+tools/install.sh all          # refuses if tests fail or files are uncommitted
+tools/check-installed.sh      # installed system == repository?
+
+# 5. Optional
+tools/install.sh lmstudio     # LM Studio on Mali
+```
+The prebuilt layers (`*.so`) are used as is. To rebuild them from source (Vulkan-Headers,
+vulkan-wsi-layer are fetched at pinned versions) see "Changing a component" below.
+
+**After a ChromeOS update** (new libmali): `tools/install.sh vk`, then
+`tools/run-tests.sh --installed`, and delete `~/.cache/mali-compat/` (pipeline caches).
+
+## Usage
+
+### Vulkan and OpenGL apps
+```sh
+mali-vk vulkaninfo --summary          # should show the Mali GPU, driver "ARM proprietary"
+mali-vk vkcube --wsi wayland          # native Wayland window (dma-buf zero-copy to exo)
+mali-vk vkcube --wsi xcb              # X11 app, presented directly to exo ("Wayland bypass")
+WSI_NO_WAYLAND_BYPASS=1 mali-vk vkcube --wsi xcb   # X11 app inside its Xwayland window (SHM copy)
+mali-vk vkmark                        # benchmark (vkmark from vkmark/)
+mali-gl eglinfo -B                    # OpenGL/GLES through Zink: renderer "zink ... Mali"
+mali-gl supertuxkart
+```
+Without a wrapper everything keeps using Venus/virgl. GLX apps (`glxgears`) are not
+accelerated by `mali-gl` (no DRI3 in Chard's Xwayland); EGL apps (SDL2/3, GTK, Qt, most
+games and emulators) are.
+
+### Steam
+```sh
+~/test_steam_mali.sh      # instead of Chard's usual Steam launcher
+```
+Vulkan is then the native Mali driver for every game (the Steam UI keeps virgl). Per-game
+launch options (Steam > game > Properties > Launch options):
+
+| Game API | Launch option | Path |
+|---|---|---|
+| Native Vulkan (Linux or Windows) | *(empty)* | libmali directly |
+| DirectX 12 | `mali-vkd3d %command%` | vkd3d-proton |
+| DirectX 9/10/11 | `mali-dxvk %command%` | DXVK (often faster; experimental) |
+| DirectX 9/10/11, OpenGL | `mali-proton %command%` | WineD3D -> Zink (most compatible) |
+| Fallback (old behaviour) | `PROTON_USE_WINED3D=1 %command%` | virgl |
+
+Mouse capture in games needs `sommelier-gaming` (installed by `tools/install.sh steam`) and
+the ChromeOS flag `chrome://flags/#exo-pointer-lock` enabled (then reboot).
+
+The wrappers write logs to `/tmp`: `mali-vkd3d-<AppID>.log` (game stderr, layer messages),
+`.log.wmark` (watchdog / kernel settings), `.log.mem` (memory every 5 s), `vkd3d-<AppID>.log`,
+`mali-compat-fault.log` (GPU fault report). Details and all options: `steam/README.md`.
+
+### LM Studio
+`~/Applications/lmstudio-mali.sh`, then select the runtime
+`llama.cpp-linux-arm64-vulkan-mali` (see `lmstudio/README.md`).
+
+## Main environment variables
+
+Set them before the command or in the Steam launch options (`VAR=value mali-vkd3d %command%`).
+
+| Variable | Effect |
+|---|---|
+| `DISABLE_MALI_COMPAT=1` / `DISABLE_WSI_LAYER=1` | disable the compat / WSI layer |
+| `MALI_COMPAT_DEBUG=1` | compat layer log on stderr |
+| `WSI_NO_WAYLAND_BYPASS=1` | X11 apps present into their Xwayland window (default in game wrappers: the bypass window gets no input) |
+| `MALI_FORCE_FIFO=1` | force vsync (FIFO present mode) |
+| `MALI_COMPAT_EXIT_ON_DEVICE_LOST=1` | kill the process 3 s after a GPU fault (default in game wrappers) |
+| `MALI_COMPAT_HEAP_SIZE_MB=N` | VRAM size reported to games (4096 in `mali-vkd3d`) |
+| `MALI_COMPAT_BC_TRANSCODE=0` | BC textures decompressed instead of transcoded to ETC2 (more memory) |
+| `MALI_VKD3D_PSI_FULL=0` | disable the memory-pressure watchdog |
+| `MALI_STEAM_DRI3=1 ~/test_steam_mali.sh` | experimental DRI3 zero-copy for X11 games (`dmabuf-export/README.md`) |
+| `DXVK_HUD=fps,frametimes` | DXVK overlay (with `mali-dxvk`) |
+
+Full lists: `compat-layer/README.md` (layer), `wsi/README.md` (WSI), `steam/README.md` (wrappers).
+
+## Known issues
+
+- **Random GPU faults** in some DX12 games (e.g. Monster Hunter Rise: `TRANSLATION_FAULT`
+  reported by the ADC, `CS_BUS_FAULT` in the kernel log). Root cause unknown (libmali/kbase).
+  The game is killed cleanly 3 s later instead of filling the RAM.
+- **Texture streaming stutters** (DX9-12 games): BC textures are transcoded on the CPU inside
+  `vkQueueSubmit`. Lines `mali-compat: BC STALL ...` in the game log list blocks > 30 ms.
+- **DRI3 zero-copy** (`MALI_STEAM_DRI3=1`) shows frame rollbacks in some games; off by default.
+- libmali reports all system RAM as VRAM and has no memory budget: keep texture quality
+  modest; the wrappers cap the reported heap and watch memory pressure.
+
+## Changing a component
+
+```sh
+sh compat-layer/build.sh       # or wsi/build.sh, dmabuf-export/build.sh -> <component>/build/
+tools/run-tests.sh             # tests what was just built (--with-faults: deliberate GPU faults)
+tools/promote.sh compat-layer  # copy build/ over the tracked .so
+git commit -am "..."
+tools/install.sh compat-layer  # re-tests the committed files, then installs
+tools/check-installed.sh
+tools/run-bench.sh             # optional: performance measurements (docs/PERFORMANCE.md)
+```
+Builds are reproducible (same binary each time). Pinned sources: Vulkan-Headers v1.4.304,
+Sky1-Linux/vulkan-wsi-layer ce919e2, etcpak 3d716e1 (benchmarks only).
+Installation history: `/usr/local/lib/mali-native/INSTALL_LOG`.
+
+## Uninstall
+
+```sh
+sudo rm -rf /usr/local/lib/mali-native
+sudo rm -f /usr/local/bin/mali-vk /usr/local/bin/mali-gl /usr/local/bin/mali-proton \
+           /usr/local/bin/mali-vkd3d /usr/local/bin/mali-dxvk /usr/local/bin/sommelier-gaming
+rm -f ~/test_steam_mali.sh; rm -rf ~/.cache/mali-compat
+# optional parts
+rm -rf ~/.lmstudio/extensions/backends/llama.cpp-linux-arm64-vulkan-mali-* \
+       ~/Applications/lmstudio-shims ~/Applications/lmstudio-mali.sh ~/Applications/lmstudio-venus.sh
+rm -rf ~/.local/bin/vkmark ~/.local/lib64/vkmark ~/.local/share/vkmark
+```
+Nothing else is modified: Chard's own files, `/opt` and the Venus ICD are left untouched, and the kernel memory
+settings changed by `mali-vkd3d` during a game are restored when it exits.
+
+## Credits
+
+- **[Chard](https://github.com/shadowed1/Chard)** by [shadowed1](https://github.com/shadowed1) and its contributors (GPL-3.0): the
+  whole environment this project runs in. In particular, reused or built upon here:
+  - the sommelier options of `steam/test_steam_mali.sh` come from Chard's `chard_sommelier.sh`
+    (mouse capture through `--application-id=org.chromium.arc.session.1`, credited there to Days);
+  - `sommelier-gaming` is a one-branch patch of the sommelier that Chard builds from
+    [shadowed1/chardonnay](https://github.com/shadowed1/chardonnay);
+  - Steam ARM64 and [shadowed1/bubblepatch](https://github.com/shadowed1/bubblepatch)
+    (the bwrap used by pressure-vessel) are installed by Chard's installer;
+    `steam/INSTALL-steam.md` repeats those steps from Chard's `Arch/chariot.sh`.
+- [Sky1-Linux](https://github.com/Sky1-Linux): vulkan-wsi-layer fork and the vk-compat-layer
+  idea behind `compat-layer/`.
+
+## License
+
+MIT (`LICENSE`) for the code of this repository. No Chard code is included. Third-party code
+keeps its own license:
+
+- `wsi/`: patches for [Sky1-Linux/vulkan-wsi-layer](https://github.com/Sky1-Linux/vulkan-wsi-layer) (MIT, fork of Arm's vulkan-wsi-layer).
+- `compat-layer/bcdec.h`: [bcdec](https://github.com/iOrange/bcdec) (MIT / public domain).
+- `compat-layer/etcpak/`: [etcpak](https://github.com/wolfpld/etcpak) (BSD-3-Clause, `LICENSE.txt`).
+- `lmstudio/libggml-vulkan.so.orig`: built from [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT).
+- `benchmarks/vkpeak`: [nihui/vkpeak](https://github.com/nihui/vkpeak) (MIT).
+- libmali and libc++ come from the user's ChromeOS, sommelier and bwrap from the user's Chard
+  installation; they are not distributed here.

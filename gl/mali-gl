@@ -1,0 +1,28 @@
+#!/bin/sh
+# Run an OpenGL / OpenGL ES application natively on ChromeOS's proprietary
+# Mali GPU via Mesa Zink Kopper -> Mali Vulkan zero-copy DMA-BUF,
+# while keeping virgl/Venus as the system default.
+
+if [ "$#" -eq 0 ]; then
+    echo "Usage: mali-gl <command> [args...]" >&2
+    echo "Examples:" >&2
+    echo "  mali-gl eglinfo -B" >&2
+    echo "  mali-gl supertuxkart" >&2
+    exit 2
+fi
+
+unset GALLIUM_DRIVER
+unset VTEST_SOCKET_NAME
+
+# On ChromeOS exo (zwp_linux_dmabuf_v1 v3 without wl_drm / v4 feedback),
+# setting LIBGL_ALWAYS_SOFTWARE=1 + MESA_LOADER_DRIVER_OVERRIDE=zink tells
+# Mesa EGL's platform_wayland to enter dri2_initialize_wayland_swrast with
+# Options.Zink=true -> enables Kopper (VK_KHR_wayland_surface zero-copy DMA-BUF)
+# instead of broken wl_shm swrast. MALI_ZINK_KOPPER_WAYLAND=1 lets
+# VK_LAYER_mali_compat pass Zink's pdev check while keeping Mali as INTEGRATED_GPU.
+export LIBGL_ALWAYS_SOFTWARE=1
+export MESA_LOADER_DRIVER_OVERRIDE=zink
+export MALI_ZINK_KOPPER_WAYLAND=1
+export ZINK_DEBUG="${ZINK_DEBUG:-quiet}"
+
+exec /usr/local/bin/mali-vk "$@"

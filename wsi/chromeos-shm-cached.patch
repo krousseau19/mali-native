@@ -1,0 +1,31 @@
+diff --git a/wsi/x11/swapchain.cpp b/wsi/x11/swapchain.cpp
+index ba2ed59..311a467 100644
+--- a/wsi/x11/swapchain.cpp
++++ b/wsi/x11/swapchain.cpp
+@@ -816,11 +816,21 @@ VkResult swapchain::create_swapchain_image(VkImageCreateInfo image_create_info,
+    }
+    else if (m_shm_presenter)
+    {
+-      /* SHM path: must be HOST_COHERENT (non-coherent HOST_CACHED returns stale zeros on Mali
+-       * because Zink presents without an explicit HOST_READ barrier). */
+-      VkMemoryPropertyFlags optimal = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+-                                      VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+-      VkMemoryPropertyFlags required = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
++      /* SHM path: the CPU reads every presented frame. On Mali the HOST_COHERENT type is mapped
++       * uncached (CPU read ~1.4 GB/s, 5.3 ms per 1080p frame); HOST_CACHED (non coherent) reads
++       * ~6.7 GB/s (1.2 ms). The "stale zeros" seen earlier with HOST_CACHED came from a missing
++       * vkInvalidateMappedMemoryRanges: shm_presenter::present_image() invalidates before the
++       * copy (wsi/tests/cached_readback_test.c checks this, no HOST barrier needed).
++       * WSI_SHM_COHERENT=1 restores the old uncached coherent memory. */
++      const char *shm_coherent_env = getenv("WSI_SHM_COHERENT");
++      const bool shm_coherent = shm_coherent_env && shm_coherent_env[0] == '1';
++      VkMemoryPropertyFlags optimal = shm_coherent ?
++         (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT) :
++         (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
++      VkMemoryPropertyFlags required = shm_coherent ?
++         (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) :
++         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
++      WSI_LOG_INFO("x11 swapchain: SHM images in %s memory", shm_coherent ? "coherent (uncached)" : "cached");
+ 
+       TRY_LOG_CALL(image_data->external_mem.configure_for_host_visible(image_create_info, required, optimal));
+ 

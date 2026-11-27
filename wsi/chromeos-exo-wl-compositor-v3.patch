@@ -1,0 +1,1276 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index ac851cb..56d1250 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -33,7 +33,7 @@ if (NOT CLANG_TIDY STREQUAL "CLANG_TIDY-NOTFOUND")
+    set(CMAKE_CXX_CLANG_TIDY ${CLANG_TIDY} -checks=bugprone-*,modernize-*)
+ endif()
+ 
+-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Werror -Wextra -pthread -fPIC")
++set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -pthread -fPIC")
+ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fPIC")
+ set(CMAKE_CXX_STANDARD 17)
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+@@ -260,7 +260,7 @@ endif()
+ 
+ # X11 WSI
+ if(BUILD_WSI_X11)
+-   set(CMAKE_BUILD_TYPE "Debug")
++   # Keep caller's CMAKE_BUILD_TYPE (Release)
+ 
+    # Generate xdg-shell protocol for Xwayland bypass
+    pkg_check_modules(WAYLAND_CLIENT_X11 wayland-client)
+diff --git a/layer/VkLayer_window_system_integration.json b/layer/VkLayer_window_system_integration.json
+index 0a7887f..3ea53e0 100644
+--- a/layer/VkLayer_window_system_integration.json
++++ b/layer/VkLayer_window_system_integration.json
+@@ -38,6 +38,7 @@
+                     "vkGetPhysicalDevicePresentRectanglesKHR"
+                 ]
+             },
++            {"name": "VK_KHR_swapchain_mutable_format", "spec_version": "1"},
+             {"name": "VK_KHR_present_id", "spec_version": "1"},
+             {
+                 "name": "VK_EXT_swapchain_maintenance1",
+diff --git a/layer/private_data.hpp b/layer/private_data.hpp
+index fbba1d9..8d42e04 100644
+--- a/layer/private_data.hpp
++++ b/layer/private_data.hpp
+@@ -382,6 +382,7 @@ private:
+    EP(FreeMemory, "", VK_API_VERSION_1_0, true)                                                                    \
+    EP(MapMemory, "", VK_API_VERSION_1_0, true)                                                                     \
+    EP(UnmapMemory, "", VK_API_VERSION_1_0, true)                                                                   \
++   EP(InvalidateMappedMemoryRanges, "", VK_API_VERSION_1_0, true)                                                  \
+    EP(GetImageSubresourceLayout, "", VK_API_VERSION_1_0, true)                                                     \
+    EP(CreateFence, "", VK_API_VERSION_1_0, true)                                                                   \
+    EP(DestroyFence, "", VK_API_VERSION_1_0, true)                                                                  \
+diff --git a/util/log.cpp b/util/log.cpp
+index c1d102e..0235ff1 100644
+--- a/util/log.cpp
++++ b/util/log.cpp
+@@ -34,8 +34,6 @@
+ namespace util
+ {
+ 
+-#ifndef NDEBUG
+-
+ /**
+  * @brief check if a log level is enabled, and print it
+  */
+@@ -92,6 +90,4 @@ void wsi_log_message(int level, const char *file, int line, const char *format,
+    }
+ }
+ 
+-#endif
+-
+ } /* namespace util */
+diff --git a/util/log.hpp b/util/log.hpp
+index 864df8a..07841d3 100644
+--- a/util/log.hpp
++++ b/util/log.hpp
+@@ -25,7 +25,7 @@
+ #pragma once
+ namespace util
+ {
+-#define WSI_DEFAULT_LOG_LEVEL 1
++#define WSI_DEFAULT_LOG_LEVEL 0
+ 
+ /**
+  * @brief Log a message to a certain log level
+@@ -51,11 +51,7 @@ void wsi_log_message(int level, const char *file, int line, const char *format,
+ #endif
+    ;
+ 
+-#ifdef NDEBUG
+-static constexpr bool wsi_log_enable = false;
+-#else
+ static constexpr bool wsi_log_enable = true;
+-#endif
+ 
+ #define WSI_LOG(level, ...)                                               \
+    do                                                                     \
+diff --git a/wsi/external_memory.cpp b/wsi/external_memory.cpp
+index 68b77f6..a2190d9 100644
+--- a/wsi/external_memory.cpp
++++ b/wsi/external_memory.cpp
+@@ -271,7 +271,11 @@ VkResult external_memory::find_host_visible_memory_type(const VkMemoryRequiremen
+    memory_props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+    device_data.instance_data.disp.GetPhysicalDeviceMemoryProperties2KHR(device_data.physical_device, &memory_props);
+    
+-   VkMemoryPropertyFlags props_to_try[] = { m_optimal_props, m_required_props };
++   VkMemoryPropertyFlags props_to_try[] = {
++      m_optimal_props | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
++      m_optimal_props,
++      m_required_props
++   };
+    
+    for (VkMemoryPropertyFlags props : props_to_try)
+    {
+@@ -281,6 +285,8 @@ VkResult external_memory::find_host_visible_memory_type(const VkMemoryRequiremen
+              (memory_props.memoryProperties.memoryTypes[i].propertyFlags & props) == props)
+          {
+             *memory_type_index = i;
++            m_host_coherent = (memory_props.memoryProperties.memoryTypes[i].propertyFlags &
++                               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+             return VK_SUCCESS;
+          }
+       }
+@@ -354,6 +360,20 @@ void external_memory::unmap_host_memory()
+    }
+ }
+ 
++void external_memory::invalidate_host_memory()
++{
++   if (!m_host_coherent && m_host_memory != VK_NULL_HANDLE)
++   {
++      auto &device_data = layer::device_private_data::get(m_device);
++      VkMappedMemoryRange range = {};
++      range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
++      range.memory = m_host_memory;
++      range.offset = 0;
++      range.size = VK_WHOLE_SIZE;
++      device_data.disp.InvalidateMappedMemoryRanges(m_device, 1, &range);
++   }
++}
++
+ VkDeviceMemory external_memory::get_host_memory() const
+ {
+    return m_memory_type == wsi_memory_type::HOST_VISIBLE ? m_host_memory : VK_NULL_HANDLE;
+diff --git a/wsi/external_memory.hpp b/wsi/external_memory.hpp
+index 9798aa3..f904d5d 100644
+--- a/wsi/external_memory.hpp
++++ b/wsi/external_memory.hpp
+@@ -243,6 +243,11 @@ public:
+     */
+    void unmap_host_memory();
+ 
++   /**
++    * @brief Invalidate CPU cache for non-coherent host-visible memory before CPU readback.
++    */
++   void invalidate_host_memory();
++
+    /**
+     * @brief Get host-visible memory handle.
+     *
+@@ -315,6 +320,7 @@ private:
+    VkSubresourceLayout m_host_layout = {};
+    VkMemoryPropertyFlags m_required_props = 0;
+    VkMemoryPropertyFlags m_optimal_props = 0;
++   bool m_host_coherent = true;
+ 
+    const VkDevice &m_device;
+    const util::allocator &m_allocator;
+diff --git a/wsi/swapchain_base.cpp b/wsi/swapchain_base.cpp
+index 72073ba..004d222 100644
+--- a/wsi/swapchain_base.cpp
++++ b/wsi/swapchain_base.cpp
+@@ -229,6 +229,9 @@ swapchain_base::swapchain_base(layer::device_private_data &dev_data, const VkAll
+    , m_device(VK_NULL_HANDLE)
+    , m_queue(VK_NULL_HANDLE)
+    , m_image_create_info()
++   , m_has_format_list(false)
++   , m_format_list_info()
++   , m_view_formats(m_allocator)
+    , m_image_acquire_lock()
+    , m_error_state(VK_NOT_READY)
+    , m_started_presenting(false)
+@@ -284,6 +287,33 @@ VkResult swapchain_base::init(VkDevice device, const VkSwapchainCreateInfoKHR *s
+    image_create_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+    image_create_info.usage = swapchain_create_info->imageUsage;
+    image_create_info.flags = 0;
++   if (swapchain_create_info->flags & VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR)
++   {
++      image_create_info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
++   }
++   if (swapchain_create_info->flags & VK_SWAPCHAIN_CREATE_PROTECTED_BIT_KHR)
++   {
++      image_create_info.flags |= VK_IMAGE_CREATE_PROTECTED_BIT;
++   }
++   const auto *src_format_list = util::find_extension<VkImageFormatListCreateInfo>(
++      VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, swapchain_create_info->pNext);
++   if (src_format_list != nullptr && src_format_list->viewFormatCount > 0 && src_format_list->pViewFormats != nullptr)
++   {
++      if (!m_view_formats.try_resize(src_format_list->viewFormatCount))
++      {
++         return VK_ERROR_OUT_OF_HOST_MEMORY;
++      }
++      for (uint32_t i = 0; i < src_format_list->viewFormatCount; ++i)
++      {
++         m_view_formats[i] = src_format_list->pViewFormats[i];
++      }
++      m_format_list_info.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO;
++      m_format_list_info.pNext = image_create_info.pNext;
++      m_format_list_info.viewFormatCount = static_cast<uint32_t>(m_view_formats.size());
++      m_format_list_info.pViewFormats = m_view_formats.data();
++      m_has_format_list = true;
++      image_create_info.pNext = &m_format_list_info;
++   }
+    image_create_info.sharingMode = swapchain_create_info->imageSharingMode;
+    image_create_info.queueFamilyIndexCount = swapchain_create_info->queueFamilyIndexCount;
+    image_create_info.pQueueFamilyIndices = swapchain_create_info->pQueueFamilyIndices;
+diff --git a/wsi/swapchain_base.hpp b/wsi/swapchain_base.hpp
+index 963fe30..4d6308f 100644
+--- a/wsi/swapchain_base.hpp
++++ b/wsi/swapchain_base.hpp
+@@ -415,6 +415,13 @@ protected:
+     */
+    VkImageCreateInfo m_image_create_info;
+ 
++   /**
++    * @brief Optional VK_KHR_swapchain_mutable_format format list kept alive for swapchain lifetime.
++    */
++   bool m_has_format_list{ false };
++   VkImageFormatListCreateInfo m_format_list_info{};
++   util::vector<VkFormat> m_view_formats;
++
+    /**
+     * @brief Return the VkAllocationCallbacks passed in this object constructor.
+     */
+diff --git a/wsi/wayland/surface.cpp b/wsi/wayland/surface.cpp
+index ff8fbbe..9f201c7 100644
+--- a/wsi/wayland/surface.cpp
++++ b/wsi/wayland/surface.cpp
+@@ -26,6 +26,7 @@
+  * @brief Implementation of a Wayland WSI Surface
+  */
+ 
++#include <chrono>
+ #include "surface.hpp"
+ #include "swapchain.hpp"
+ #include "surface_properties.hpp"
+@@ -336,16 +337,27 @@ bool surface::set_frame_callback()
+ bool surface::wait_next_frame_event()
+ {
+    /*
+-    * In a previous present call we sent a wl_surface::frame request, which will
+-    * trigger an event when the compositor starts a redraw using the previous frame
+-    * we sent. If the compositor isn't sending us frame events at least every second
+-    * we don't wait indefinitely so we don't block the next image presentation if
+-    * we are, e.g. minimised.
++    * Use a real monotonic deadline so unrelated Wayland events (input, buffer
++    * release, etc.) cannot reset the timeout indefinitely if ChromeOS exo
++    * throttles or drops a wl_surface::frame callback.
+     */
+-   const int timeout = 1000;
++   using namespace std::chrono;
++   const auto deadline = steady_clock::now() + milliseconds(100);
+    while (present_pending)
+    {
+-      int res = dispatch_queue(wayland_display, surface_queue.get(), timeout);
++      auto now = steady_clock::now();
++      if (now >= deadline)
++      {
++         WSI_LOG_INFO("Wait for frame event timed out, present anyway.");
++         present_pending = false;
++         break;
++      }
++      int remaining_ms = static_cast<int>(duration_cast<milliseconds>(deadline - now).count());
++      if (remaining_ms < 1)
++      {
++         remaining_ms = 1;
++      }
++      int res = dispatch_queue(wayland_display, surface_queue.get(), remaining_ms);
+       if (res < 0)
+       {
+          WSI_LOG_ERROR("Error while waiting for the compositor to send the next frame event.");
+diff --git a/wsi/wayland/surface_properties.cpp b/wsi/wayland/surface_properties.cpp
+index 96b7729..2f66577 100644
+--- a/wsi/wayland/surface_properties.cpp
++++ b/wsi/wayland/surface_properties.cpp
+@@ -83,9 +83,9 @@ VkResult surface_properties::get_surface_capabilities(VkPhysicalDevice physical_
+                                                       VkSurfaceCapabilitiesKHR *pSurfaceCapabilities)
+ {
+ 
+-   /* Image count limits */
++   /* Image count limits (triple buffering avoids buffer-release stalls on ChromeOS exo) */
+    get_surface_capabilities_common(physical_device, pSurfaceCapabilities);
+-   pSurfaceCapabilities->minImageCount = 2;
++   pSurfaceCapabilities->minImageCount = 3;
+ 
+    /* Composite alpha */
+    pSurfaceCapabilities->supportedCompositeAlpha = static_cast<VkCompositeAlphaFlagBitsKHR>(
+diff --git a/wsi/wayland/swapchain.cpp b/wsi/wayland/swapchain.cpp
+index 254fdbd..23a4e50 100644
+--- a/wsi/wayland/swapchain.cpp
++++ b/wsi/wayland/swapchain.cpp
+@@ -249,6 +249,13 @@ VkResult swapchain::get_surface_compatible_formats(const VkImageCreateInfo &info
+          image_info.usage = info.usage;
+          image_info.flags = info.flags;
+ 
++         VkImageFormatListCreateInfo format_list = m_format_list_info;
++         if (m_has_format_list)
++         {
++            format_list.pNext = image_info.pNext;
++            image_info.pNext = &format_list;
++         }
++
+          VkImageCompressionControlEXT compression_control = {};
+ 
+          if (m_device_data.is_swapchain_compression_control_enabled())
+diff --git a/wsi/x11/dri3_presenter.cpp b/wsi/x11/dri3_presenter.cpp
+index 1bf3e63..3d7c8e7 100644
+--- a/wsi/x11/dri3_presenter.cpp
++++ b/wsi/x11/dri3_presenter.cpp
+@@ -54,6 +54,20 @@ dri3_presenter::~dri3_presenter()
+ 
+ bool dri3_presenter::query_dri3_present(xcb_connection_t *connection)
+ {
++   /* Check extension presence before sending extension requests; otherwise
++    * libxcb marks the shared X11 connection as closed with
++    * XCB_CONN_CLOSED_EXT_NOTSUPPORTED! */
++   const xcb_query_extension_reply_t *dri3_ext = xcb_get_extension_data(connection, &xcb_dri3_id);
++   if (!dri3_ext || !dri3_ext->present)
++   {
++      return false;
++   }
++   const xcb_query_extension_reply_t *present_ext = xcb_get_extension_data(connection, &xcb_present_id);
++   if (!present_ext || !present_ext->present)
++   {
++      return false;
++   }
++
+    /* Check DRI3 extension */
+    auto dri3_cookie = xcb_dri3_query_version(connection, 1, 2);
+    auto *dri3_reply = xcb_dri3_query_version_reply(connection, dri3_cookie, nullptr);
+diff --git a/wsi/x11/shm_presenter.cpp b/wsi/x11/shm_presenter.cpp
+index 201e261..cb13de2 100644
+--- a/wsi/x11/shm_presenter.cpp
++++ b/wsi/x11/shm_presenter.cpp
+@@ -35,6 +35,7 @@
+ 
+ #include <sys/shm.h>
+ #include <sys/ipc.h>
++#include <poll.h>
+ #include <unistd.h>
+ #include <cstring>
+ #include <algorithm>
+@@ -43,12 +44,13 @@
+ #include <vector>
+ #include <chrono>
+ #include <cmath>
+-#ifdef ENABLE_ARM_NEON
++#if defined(ENABLE_ARM_NEON) || defined(__aarch64__)
+ #include <arm_neon.h>
+ #endif
+ #include <X11/Xlib.h>
+ #include <X11/extensions/Xrandr.h>
+ #include <xcb/sync.h>
++#include <xcb/present.h>
+ 
+ namespace wsi
+ {
+@@ -75,7 +77,20 @@ shm_presenter::~shm_presenter()
+    {
+       ensure_sync_completion();
+    }
++   cleanup_present_sync();
+    cleanup_fence_sync();
++   if (m_gc != XCB_NONE && m_connection)
++   {
++      xcb_free_gc(m_connection, m_gc);
++      m_gc = XCB_NONE;
++   }
++   if (m_own_connection)
++   {
++      xcb_flush(m_own_connection);
++      xcb_disconnect(m_own_connection);
++      m_own_connection = nullptr;
++      m_connection = nullptr;
++   }
+ }
+ 
+ bool shm_presenter::is_aligned(const void *ptr, size_t alignment)
+@@ -224,8 +239,15 @@ void shm_presenter::detect_refresh_rate()
+ {
+    double detected_refresh_rate = get_window_refresh_rate();
+ 
++   /* XWayland synthesizes a 59.88 Hz CVT modeline even on an exact 60.000 Hz
++    * panel (wl_output), which causes periodic frame-skip drift every ~8.3s. */
++   if (detected_refresh_rate >= 59.5 && detected_refresh_rate <= 60.5)
++   {
++      detected_refresh_rate = 60.0;
++   }
++
+    m_refresh_rate_hz = detected_refresh_rate;
+-   auto interval_us = static_cast<long>(1000000.0 / detected_refresh_rate);
++   auto interval_us = static_cast<long>(std::llround(1000000.0 / detected_refresh_rate));
+    m_frame_interval = std::chrono::microseconds(interval_us);
+ }
+ 
+@@ -444,17 +466,98 @@ void shm_presenter::copy_pixels_optimized_single_thread(const uint32_t *src_pixe
+ #endif
+ }
+ 
++static bool should_force_opaque_alpha()
++{
++   static int cached = -1;
++   if (cached < 0)
++   {
++      const char *env = getenv("WSI_ALLOW_TRANSPARENT");
++      cached = (env && env[0] == '1') ? 0 : 1;
++   }
++   return cached != 0;
++}
++
++static inline void copy_row_force_opaque(uint32_t *dst, const uint32_t *src, uint32_t count)
++{
++   uint32_t x = 0;
++#if defined(ENABLE_ARM_NEON) || defined(__aarch64__)
++   const uint32x4_t alpha_mask = vdupq_n_u32(0xFF000000u);
++   for (; x + 16 <= count; x += 16)
++   {
++      uint32x4_t p0 = vorrq_u32(vld1q_u32(src + x), alpha_mask);
++      uint32x4_t p1 = vorrq_u32(vld1q_u32(src + x + 4), alpha_mask);
++      uint32x4_t p2 = vorrq_u32(vld1q_u32(src + x + 8), alpha_mask);
++      uint32x4_t p3 = vorrq_u32(vld1q_u32(src + x + 12), alpha_mask);
++      vst1q_u32(dst + x, p0);
++      vst1q_u32(dst + x + 4, p1);
++      vst1q_u32(dst + x + 8, p2);
++      vst1q_u32(dst + x + 12, p3);
++   }
++   for (; x + 4 <= count; x += 4)
++   {
++      vst1q_u32(dst + x, vorrq_u32(vld1q_u32(src + x), alpha_mask));
++   }
++#endif
++   for (; x < count; ++x)
++   {
++      dst[x] = src[x] | 0xFF000000u;
++   }
++}
++
+ void shm_presenter::copy_pixels_optimized(const uint32_t *src_pixels, uint32_t *dst_pixels, uint32_t src_stride_pixels,
+                                           uint32_t dst_width, uint32_t height)
+ {
+-   if (src_stride_pixels == dst_width && m_scaling_lut.empty())
++   if (!src_pixels || !dst_pixels || dst_width == 0 || height == 0)
++   {
++      return;
++   }
++
++   /* ChromeOS ARM64 sommelier converts XRGB8888 -> ARGB8888 to work around
++    * exo color-channel inversion, so any pixel with alpha < 0xFF blends
++    * transparently onto the desktop (menus, transition frames). Force opaque
++    * alpha during the SHM copy unless WSI_ALLOW_TRANSPARENT=1 is set. */
++   const bool force_opaque = should_force_opaque_alpha();
++
++   if (m_scaling_lut.empty())
+    {
+-      const size_t copy_size = dst_width * height * sizeof(uint32_t);
+-      std::memcpy(dst_pixels, src_pixels, copy_size);
++      if (src_stride_pixels == dst_width)
++      {
++         const size_t total_pixels = static_cast<size_t>(dst_width) * height;
++         if (force_opaque)
++         {
++            copy_row_force_opaque(dst_pixels, src_pixels, static_cast<uint32_t>(total_pixels));
++         }
++         else
++         {
++            std::memcpy(dst_pixels, src_pixels, total_pixels * sizeof(uint32_t));
++         }
++         return;
++      }
++
++      /* Fast single-threaded row copy (uses AArch64 NEON without per-frame
++       * std::async OS thread spawning jitter). */
++      const size_t row_bytes = static_cast<size_t>(dst_width) * sizeof(uint32_t);
++      for (uint32_t row = 0; row < height; ++row)
++      {
++         uint32_t *dst_row = dst_pixels + static_cast<size_t>(row) * dst_width;
++         const uint32_t *src_row = src_pixels + static_cast<size_t>(row) * src_stride_pixels;
++         if (force_opaque)
++         {
++            copy_row_force_opaque(dst_row, src_row, dst_width);
++         }
++         else
++         {
++            std::memcpy(dst_row, src_row, row_bytes);
++         }
++      }
+       return;
+    }
+ 
+-   copy_pixels_threaded(src_pixels, dst_pixels, src_stride_pixels, dst_width, height);
++   copy_pixels_optimized_single_thread(src_pixels, dst_pixels, src_stride_pixels, dst_width, height);
++   if (force_opaque)
++   {
++      copy_row_force_opaque(dst_pixels, dst_pixels, dst_width * height);
++   }
+ }
+ 
+ void shm_presenter::start_async_sync()
+@@ -590,18 +693,9 @@ void shm_presenter::wait_for_presentation_fence()
+       return;
+    }
+ 
++   /* Queue server-side fence wait + reset; flushed atomically with the frame. */
+    xcb_sync_await_fence(m_connection, 1, &m_presentation_fence);
+-   int flush_result = xcb_flush(m_connection);
+-   if (flush_result <= 0)
+-   {
+-      WSI_LOG_ERROR("SHM presenter xcb_flush failed: result=%d", flush_result);
+-   }
+    xcb_sync_reset_fence(m_connection, m_presentation_fence);
+-   int flush_result2 = xcb_flush(m_connection);
+-   if (flush_result2 <= 0)
+-   {
+-      WSI_LOG_ERROR("SHM presenter xcb_flush failed: result=%d", flush_result2);
+-   }
+ }
+ 
+ void shm_presenter::trigger_presentation_fence()
+@@ -612,11 +706,6 @@ void shm_presenter::trigger_presentation_fence()
+    }
+ 
+    xcb_sync_trigger_fence(m_connection, m_presentation_fence);
+-   int trigger_flush_result = xcb_flush(m_connection);
+-   if (trigger_flush_result <= 0)
+-   {
+-      WSI_LOG_ERROR("SHM presenter xcb_flush failed: result=%d", trigger_flush_result);
+-   }
+ }
+ 
+ void shm_presenter::cache_x11_formats()
+@@ -644,7 +733,23 @@ uint8_t shm_presenter::get_bits_per_pixel_for_depth(int depth)
+ 
+ VkResult shm_presenter::init(xcb_connection_t *connection, xcb_window_t window, surface *wsi_surface)
+ {
+-   m_connection = connection;
++   /* Open a private XCB connection so the presentation thread never races with
++    * Xlib/XCB calls on the application's shared connection (which breaks Xlib
++    * clients like Wine/glxgears when used from a background thread). */
++   m_own_connection = xcb_connect(nullptr, nullptr);
++   if (m_own_connection && !xcb_connection_has_error(m_own_connection))
++   {
++      m_connection = m_own_connection;
++   }
++   else
++   {
++      if (m_own_connection)
++      {
++         xcb_disconnect(m_own_connection);
++         m_own_connection = nullptr;
++      }
++      m_connection = connection;
++   }
+    m_window = window;
+    m_wsi_surface = wsi_surface;
+ 
+@@ -659,11 +764,157 @@ VkResult shm_presenter::init(xcb_connection_t *connection, xcb_window_t window,
+       return result;
+    }
+ 
+-   init_fence_sync();
++   init_present_sync();
+ 
+    return VK_SUCCESS;
+ }
+ 
++bool shm_presenter::init_present_sync()
++{
++   if (m_present_available)
++   {
++      return true;
++   }
++
++   /* Present event polling requires our private XCB connection so we never
++    * consume events belonging to the application's shared X11 connection. */
++   if (!m_own_connection)
++   {
++      return false;
++   }
++
++   const char *no_pres = getenv("WSI_SHM_NO_PRESENT");
++   if (no_pres && no_pres[0] == '1')
++   {
++      return false;
++   }
++
++   auto shm_cookie = xcb_shm_query_version(m_connection);
++   auto *shm_reply = xcb_shm_query_version_reply(m_connection, shm_cookie, nullptr);
++   bool has_shared_pixmaps = (shm_reply && shm_reply->shared_pixmaps != 0);
++   free(shm_reply);
++   if (!has_shared_pixmaps)
++   {
++      return false;
++   }
++
++   auto pres_cookie = xcb_present_query_version(m_connection, 1, 2);
++   auto *pres_reply = xcb_present_query_version_reply(m_connection, pres_cookie, nullptr);
++   if (!pres_reply)
++   {
++      return false;
++   }
++   free(pres_reply);
++
++   m_present_event_id = xcb_generate_id(m_connection);
++   xcb_void_cookie_t sel_cookie = xcb_present_select_input_checked(
++      m_connection, m_present_event_id, m_window, XCB_PRESENT_EVENT_MASK_COMPLETE_NOTIFY);
++   xcb_generic_error_t *sel_err = xcb_request_check(m_connection, sel_cookie);
++   if (sel_err)
++   {
++      free(sel_err);
++      m_present_event_id = XCB_NONE;
++      return false;
++   }
++
++   m_present_available = true;
++   m_last_msc = 0;
++   m_present_serial = 0;
++   m_present_pending = true;
++   m_pending_present_serial = 0;
++   xcb_present_notify_msc(m_connection, m_window, 0, 0, 0, 0);
++   xcb_flush(m_connection);
++   wait_present_complete(100);
++   WSI_LOG_INFO("SHM presenter: X11 Present + SHM pixmaps enabled (initial msc=%lu)",
++                static_cast<unsigned long>(m_last_msc));
++   return true;
++}
++
++void shm_presenter::cleanup_present_sync()
++{
++   if (m_present_event_id != XCB_NONE && m_connection)
++   {
++      xcb_present_select_input(m_connection, m_present_event_id, m_window, 0);
++      m_present_event_id = XCB_NONE;
++   }
++   m_present_available = false;
++   m_present_pending = false;
++}
++
++void shm_presenter::wait_present_complete(int timeout_ms)
++{
++   if (!m_present_pending || !m_connection)
++   {
++      return;
++   }
++
++   auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
++   int fd = xcb_get_file_descriptor(m_connection);
++
++   while (m_present_pending)
++   {
++      xcb_generic_event_t *ev = nullptr;
++      while ((ev = xcb_poll_for_event(m_connection)) != nullptr)
++      {
++         uint8_t rt = ev->response_type & ~0x80;
++         if (rt == XCB_GE_GENERIC)
++         {
++            auto *ge = reinterpret_cast<xcb_ge_generic_event_t *>(ev);
++            if (ge->event_type == XCB_PRESENT_COMPLETE_NOTIFY)
++            {
++               auto *cn = reinterpret_cast<xcb_present_complete_notify_event_t *>(ev);
++               if (cn->msc > m_last_msc)
++               {
++                  m_last_msc = cn->msc;
++               }
++               if (m_pending_present_serial == 0 || cn->serial == m_pending_present_serial)
++               {
++                  m_present_pending = false;
++               }
++            }
++         }
++         free(ev);
++      }
++
++      if (!m_present_pending)
++      {
++         break;
++      }
++
++      if (xcb_connection_has_error(m_connection))
++      {
++         m_present_pending = false;
++         m_present_available = false;
++         break;
++      }
++
++      auto now = std::chrono::steady_clock::now();
++      if (now >= deadline)
++      {
++         m_present_pending = false;
++         break;
++      }
++
++      auto rem_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
++      struct pollfd pfd = { fd, POLLIN, 0 };
++      int pr = poll(&pfd, 1, static_cast<int>(rem_ms > 0 ? rem_ms : 1));
++      if (pr <= 0)
++      {
++         if (pr == 0)
++         {
++            m_present_pending = false;
++            break;
++         }
++         if (errno == EINTR)
++         {
++            continue;
++         }
++         m_present_pending = false;
++         break;
++      }
++   }
++}
++
+ VkResult shm_presenter::create_image_resources(x11_image_data *image_data, uint32_t width, uint32_t height, int depth)
+ {
+    image_data->width = width;
+@@ -723,6 +974,39 @@ VkResult shm_presenter::create_image_resources(x11_image_data *image_data, uint3
+       WSI_LOG_ERROR("SHM presenter xcb_flush failed: result=%d", create_resources_flush_result);
+    }
+ 
++   if (m_present_available)
++   {
++      image_data->shm_pixmap = xcb_generate_id(m_connection);
++      xcb_void_cookie_t p1 = xcb_shm_create_pixmap_checked(
++         m_connection, image_data->shm_pixmap, m_window, width, height, depth, image_data->shm_seg, 0);
++      xcb_generic_error_t *err1 = xcb_request_check(m_connection, p1);
++      if (err1)
++      {
++         WSI_LOG_WARNING("xcb_shm_create_pixmap failed (err=%d, depth=%d), falling back to ShmPutImage",
++                         err1->error_code, depth);
++         free(err1);
++         image_data->shm_pixmap = XCB_PIXMAP_NONE;
++         m_present_available = false;
++      }
++      else if (image_data->shm_seg_alt != XCB_NONE)
++      {
++         image_data->shm_pixmap_alt = xcb_generate_id(m_connection);
++         xcb_void_cookie_t p2 = xcb_shm_create_pixmap_checked(
++            m_connection, image_data->shm_pixmap_alt, m_window, width, height, depth, image_data->shm_seg_alt, 0);
++         xcb_generic_error_t *err2 = xcb_request_check(m_connection, p2);
++         if (err2)
++         {
++            WSI_LOG_WARNING("xcb_shm_create_pixmap (alt) failed (err=%d), falling back to ShmPutImage",
++                            err2->error_code);
++            free(err2);
++            image_data->shm_pixmap_alt = XCB_PIXMAP_NONE;
++            xcb_free_pixmap(m_connection, image_data->shm_pixmap);
++            image_data->shm_pixmap = XCB_PIXMAP_NONE;
++            m_present_available = false;
++         }
++      }
++   }
++
+    xcb_get_input_focus_cookie_t sync_cookie = xcb_get_input_focus(m_connection);
+    xcb_get_input_focus_reply_t *sync_reply = xcb_get_input_focus_reply(m_connection, sync_cookie, nullptr);
+    if (sync_reply)
+@@ -742,33 +1026,40 @@ VkResult shm_presenter::create_image_resources(x11_image_data *image_data, uint3
+ 
+ 
+ 
+-VkResult shm_presenter::present_image(x11_image_data *image_data, uint32_t /*serial*/)
++static int get_shm_vsync_override()
+ {
+-
+-   if (m_fence_available && !m_first_frame)
+-   {
+-      wait_for_presentation_fence();
+-   }
+-   else if (!m_fence_available)
++   static int cached = -2;
++   if (cached == -2)
+    {
+-      if (m_sync_pending)
+-      {
+-         ensure_sync_completion();
+-      }
++      const char *env = getenv("WSI_SHM_VSYNC");
++      if (env && env[0] == '1')
++         cached = 1;
++      else if (env && env[0] == '0')
++         cached = 0;
++      else
++         cached = -1;
+    }
+-   m_first_frame = false;
++   return cached;
++}
++
++VkResult shm_presenter::present_image(x11_image_data *image_data, uint32_t serial)
++{
++   (void)serial;
+ 
+-   int present_flush_result = xcb_flush(m_connection);
+-   if (present_flush_result <= 0)
++   if (!m_connection || xcb_connection_has_error(m_connection))
+    {
+-      WSI_LOG_ERROR("SHM presenter xcb_flush failed: result=%d", present_flush_result);
++      m_present_pending = false;
++      m_present_available = false;
++      return VK_ERROR_SURFACE_LOST_KHR;
+    }
+ 
++   m_first_frame = false;
++
+    image_data->use_alt_buffer = !image_data->use_alt_buffer;
+-   xcb_shm_seg_t active_seg =
+-      image_data->use_alt_buffer && image_data->shm_seg_alt != XCB_NONE ? image_data->shm_seg_alt : image_data->shm_seg;
+-   void *active_addr = image_data->use_alt_buffer && image_data->shm_addr_alt != nullptr ? image_data->shm_addr_alt :
+-                                                                                           image_data->shm_addr;
++   bool use_alt = image_data->use_alt_buffer && image_data->shm_seg_alt != XCB_NONE && image_data->shm_addr_alt != nullptr;
++   xcb_shm_seg_t active_seg = use_alt ? image_data->shm_seg_alt : image_data->shm_seg;
++   xcb_pixmap_t active_pixmap = use_alt ? image_data->shm_pixmap_alt : image_data->shm_pixmap;
++   void *active_addr = use_alt ? image_data->shm_addr_alt : image_data->shm_addr;
+ 
+    if (active_addr && image_data->shm_size > 0)
+    {
+@@ -777,6 +1068,7 @@ VkResult shm_presenter::present_image(x11_image_data *image_data, uint32_t /*ser
+          void *mapped_memory = nullptr;
+          if (image_data->external_mem.map_host_memory(&mapped_memory) == VK_SUCCESS && mapped_memory != nullptr)
+          {
++            image_data->external_mem.invalidate_host_memory();
+             const auto &vulkan_layout = image_data->external_mem.get_host_layout();
+             size_t source_stride = vulkan_layout.rowPitch;
+             size_t dest_stride = image_data->stride;
+@@ -835,75 +1127,166 @@ VkResult shm_presenter::present_image(x11_image_data *image_data, uint32_t /*ser
+       return VK_ERROR_UNKNOWN;
+    }
+ 
+-   xcb_shm_put_image(m_connection, m_window, m_gc, image_data->width, image_data->height, 0, 0, image_data->width,
+-                     image_data->height, 0, 0, image_data->depth, XCB_IMAGE_FORMAT_Z_PIXMAP, 0, active_seg, 0);
+-
+-   auto current_time = std::chrono::steady_clock::now();
+-   auto time_since_last = std::chrono::duration_cast<std::chrono::microseconds>(current_time - m_last_frame_time);
+-
+-   if (m_last_frame_time.time_since_epoch().count() > 0 && time_since_last < m_frame_interval)
++   /* Fast path: X11 Present extension with SHM pixmaps.
++    * XWayland hooks xcb_present_pixmap directly to ChromeOS exo's wl_surface.frame
++    * VBlank callbacks — giving tear-free, zero-drift hardware VSync without any
++    * unsynchronized CPU sleep_until() timers. */
++   if (m_present_available && active_pixmap != XCB_PIXMAP_NONE)
+    {
+-      auto sleep_time = m_frame_interval - time_since_last;
+-
+-      if (sleep_time > std::chrono::microseconds(500))
++      if (m_present_pending)
+       {
+-         auto conservative_sleep = sleep_time - std::chrono::microseconds(200);
+-         std::this_thread::sleep_for(conservative_sleep);
++         wait_present_complete(100);
+       }
+ 
+-      auto target_time = m_last_frame_time + m_frame_interval;
+-      while (std::chrono::steady_clock::now() < target_time)
++      if (m_present_available)
+       {
+-         std::this_thread::sleep_for(std::chrono::microseconds(10));
++         int vsync_ov = get_shm_vsync_override();
++         bool use_vsync = (vsync_ov >= 0)
++                             ? (vsync_ov != 0)
++                             : (m_present_mode == VK_PRESENT_MODE_FIFO_KHR ||
++                                m_present_mode == VK_PRESENT_MODE_FIFO_RELAXED_KHR);
++
++         uint32_t pserial = ++m_present_serial;
++         if (pserial == 0)
++         {
++            pserial = ++m_present_serial;
++         }
++
++         uint64_t target_msc = use_vsync ? (m_last_msc + 1) : 0;
++         uint32_t options = use_vsync ? XCB_PRESENT_OPTION_NONE : XCB_PRESENT_OPTION_ASYNC;
++
++         xcb_present_pixmap(m_connection, m_window, active_pixmap, pserial, XCB_NONE, XCB_NONE, 0, 0, XCB_NONE,
++                            XCB_NONE, XCB_NONE, options, target_msc, 0, 0, 0, nullptr);
++         m_present_pending = true;
++         m_pending_present_serial = pserial;
++
++         int pres_flush = xcb_flush(m_connection);
++         if (pres_flush <= 0)
++         {
++            WSI_LOG_ERROR("SHM presenter (Present) xcb_flush failed: result=%d", pres_flush);
++            if (xcb_connection_has_error(m_connection))
++            {
++               m_present_pending = false;
++               m_present_available = false;
++               return VK_ERROR_SURFACE_LOST_KHR;
++            }
++         }
++         return VK_SUCCESS;
+       }
+-      current_time = std::chrono::steady_clock::now();
+    }
+-   m_last_frame_time = current_time;
+ 
+-   if (m_fence_available)
++   /* Fallback path: ShmPutImage + pipelined X11 roundtrip sync */
++   if (m_sync_pending)
+    {
+-      trigger_presentation_fence();
++      ensure_sync_completion();
+    }
+-   else
++
++   if (m_own_connection)
+    {
+-      start_async_sync();
++      xcb_generic_event_t *ev = nullptr;
++      while ((ev = xcb_poll_for_event(m_own_connection)) != nullptr)
++      {
++         free(ev);
++      }
+    }
+ 
++   xcb_shm_put_image(m_connection, m_window, m_gc, image_data->width, image_data->height, 0, 0, image_data->width,
++                     image_data->height, 0, 0, image_data->depth, XCB_IMAGE_FORMAT_Z_PIXMAP, 0, active_seg, 0);
++
++   start_async_sync();
++
+    int final_flush_result = xcb_flush(m_connection);
+    if (final_flush_result <= 0)
+    {
+       WSI_LOG_ERROR("SHM presenter xcb_flush failed: result=%d", final_flush_result);
++      if (xcb_connection_has_error(m_connection))
++      {
++         return VK_ERROR_SURFACE_LOST_KHR;
++      }
++   }
++
++   if (m_present_mode == VK_PRESENT_MODE_FIFO_KHR)
++   {
++      auto now = std::chrono::steady_clock::now();
++      if (m_next_frame_time.time_since_epoch().count() == 0 || now > m_next_frame_time + m_frame_interval)
++      {
++         m_next_frame_time = now + m_frame_interval;
++      }
++      else
++      {
++         if (now < m_next_frame_time)
++         {
++            std::this_thread::sleep_until(m_next_frame_time);
++         }
++         m_next_frame_time += m_frame_interval;
++      }
+    }
+ 
+    return VK_SUCCESS;
+ }
+ void shm_presenter::destroy_image_resources(x11_image_data *image_data)
+ {
++   /* Ensure any in-flight X11 Present referencing these SHM pixmaps has
++    * completed before freeing the pixmaps and detaching SHM segments, so
++    * XWayland never dereferences a freed/detached SHM segment on resize or
++    * swapchain teardown. */
++   if (m_present_pending && m_connection && !xcb_connection_has_error(m_connection))
++   {
++      wait_present_complete(100);
++   }
++
++   bool freed_pixmap = false;
++   if (image_data->shm_pixmap != XCB_PIXMAP_NONE && m_connection)
++   {
++      xcb_free_pixmap(m_connection, image_data->shm_pixmap);
++      image_data->shm_pixmap = XCB_PIXMAP_NONE;
++      freed_pixmap = true;
++   }
++
++   if (image_data->shm_pixmap_alt != XCB_PIXMAP_NONE && m_connection)
++   {
++      xcb_free_pixmap(m_connection, image_data->shm_pixmap_alt);
++      image_data->shm_pixmap_alt = XCB_PIXMAP_NONE;
++      freed_pixmap = true;
++   }
++
++   if (freed_pixmap && m_connection && !xcb_connection_has_error(m_connection))
++   {
++      xcb_flush(m_connection);
++      auto sync_cookie = xcb_get_input_focus(m_connection);
++      auto *sync_reply = xcb_get_input_focus_reply(m_connection, sync_cookie, nullptr);
++      free(sync_reply);
++   }
++
+    if (image_data->shm_seg != XCB_NONE)
+    {
+-      xcb_generic_error_t *error = xcb_request_check(m_connection, 
+-          xcb_shm_detach_checked(m_connection, image_data->shm_seg));
+-      if (error)
++      if (m_connection && !xcb_connection_has_error(m_connection))
+       {
+-         WSI_LOG_ERROR("SHM detach failed: error_code=%d, sequence=%d", 
+-                      error->error_code, error->sequence);
+-         free(error);
++         xcb_generic_error_t *error = xcb_request_check(m_connection,
++             xcb_shm_detach_checked(m_connection, image_data->shm_seg));
++         if (error)
++         {
++            WSI_LOG_ERROR("SHM detach failed: error_code=%d, sequence=%d",
++                         error->error_code, error->sequence);
++            free(error);
++         }
+       }
+-      
+       image_data->shm_seg = XCB_NONE;
+    }
+ 
+    if (image_data->shm_seg_alt != XCB_NONE)
+    {
+-      xcb_generic_error_t *error = xcb_request_check(m_connection, 
+-          xcb_shm_detach_checked(m_connection, image_data->shm_seg_alt));
+-      if (error)
++      if (m_connection && !xcb_connection_has_error(m_connection))
+       {
+-         WSI_LOG_ERROR("SHM alt detach failed: error_code=%d, sequence=%d", 
+-                      error->error_code, error->sequence);
+-         free(error);
++         xcb_generic_error_t *error = xcb_request_check(m_connection,
++             xcb_shm_detach_checked(m_connection, image_data->shm_seg_alt));
++         if (error)
++         {
++            WSI_LOG_ERROR("SHM alt detach failed: error_code=%d, sequence=%d",
++                         error->error_code, error->sequence);
++            free(error);
++         }
+       }
+-      
+       image_data->shm_seg_alt = XCB_NONE;
+    }
+ 
+@@ -942,9 +1325,10 @@ VkResult shm_presenter::create_graphics_context()
+ {
+    m_gc = xcb_generate_id(m_connection);
+ 
+-   uint32_t values[] = { 0, 0 };
+-
+-   uint32_t mask = GC_COLOR_MASK;
++   /* Disable graphics_exposures so Xwayland never sends unsolicited NoExpose
++    * events back on our private XCB connection. */
++   uint32_t values[] = { 0, 0, 0 };
++   uint32_t mask = XCB_GC_FOREGROUND | XCB_GC_BACKGROUND | XCB_GC_GRAPHICS_EXPOSURES;
+ 
+    xcb_create_gc(m_connection, m_gc, m_window, mask, values);
+ 
+diff --git a/wsi/x11/shm_presenter.hpp b/wsi/x11/shm_presenter.hpp
+index 4d56d31..0859407 100644
+--- a/wsi/x11/shm_presenter.hpp
++++ b/wsi/x11/shm_presenter.hpp
+@@ -35,6 +35,7 @@
+ #include <vulkan/vulkan.h>
+ #include <xcb/xcb.h>
+ #include <xcb/shm.h>
++#include <xcb/present.h>
+ #include <vector>
+ #include <cstdint>
+ #include <unordered_map>
+@@ -68,8 +69,14 @@ public:
+ 
+    bool is_available(xcb_connection_t *connection, surface *wsi_surface);
+ 
++   void set_present_mode(VkPresentModeKHR mode)
++   {
++      m_present_mode = mode;
++   }
++
+ private:
+    xcb_connection_t *m_connection = nullptr;
++   xcb_connection_t *m_own_connection = nullptr;
+    xcb_window_t m_window = 0;
+    surface *m_wsi_surface = nullptr;
+    xcb_gcontext_t m_gc = XCB_NONE;
+@@ -85,11 +92,20 @@ private:
+    bool m_fence_available = false;
+    bool m_first_frame = true;
+ 
++   bool m_present_available = false;
++   xcb_present_event_t m_present_event_id = XCB_NONE;
++   uint64_t m_last_msc = 0;
++   uint32_t m_present_serial = 0;
++   bool m_present_pending = false;
++   uint32_t m_pending_present_serial = 0;
++
+    std::unordered_map<int, uint8_t> m_depth_to_bpp_cache;
+ 
+    std::chrono::steady_clock::time_point m_last_frame_time;
++   std::chrono::steady_clock::time_point m_next_frame_time;
+    std::chrono::microseconds m_frame_interval;
+    double m_refresh_rate_hz;
++   VkPresentModeKHR m_present_mode = VK_PRESENT_MODE_FIFO_KHR;
+ 
+    std::atomic<bool> m_thread_error_occurred{ false };
+    std::mutex m_error_recovery_mutex;
+@@ -120,6 +136,10 @@ private:
+    void wait_for_presentation_fence();
+    void trigger_presentation_fence();
+ 
++   bool init_present_sync();
++   void cleanup_present_sync();
++   void wait_present_complete(int timeout_ms);
++
+    void cache_x11_formats();
+    uint8_t get_bits_per_pixel_for_depth(int depth);
+ 
+diff --git a/wsi/x11/swapchain.cpp b/wsi/x11/swapchain.cpp
+index 737f300..ba2ed59 100644
+--- a/wsi/x11/swapchain.cpp
++++ b/wsi/x11/swapchain.cpp
+@@ -350,7 +350,9 @@ VkResult swapchain::init_platform(VkDevice device, const VkSwapchainCreateInfoKH
+             WSI_LOG_ERROR("Failed to initialize SHM presenter");
+             return init_result;
+          }
+-         WSI_LOG_INFO("x11 swapchain: using SHM fallback presenter");
++         m_shm_presenter->set_present_mode(swapchain_create_info->presentMode);
++         WSI_LOG_INFO("x11 swapchain: using SHM fallback presenter (presentMode=%d)",
++                      static_cast<int>(swapchain_create_info->presentMode));
+       }
+       catch (const std::exception &e)
+       {
+@@ -390,16 +392,24 @@ VkResult swapchain::init_platform(VkDevice device, const VkSwapchainCreateInfoKH
+       }
+    }
+ 
++   {
++      auto thread_status_lock = std::unique_lock<std::mutex>(m_thread_status_lock);
++      m_present_event_thread_run = true;
++   }
+    try
+    {
+       m_present_event_thread = std::thread(&swapchain::present_event_thread, this);
+    }
+    catch (const std::system_error &)
+    {
++      auto thread_status_lock = std::unique_lock<std::mutex>(m_thread_status_lock);
++      m_present_event_thread_run = false;
+       return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    catch (const std::bad_alloc &)
+    {
++      auto thread_status_lock = std::unique_lock<std::mutex>(m_thread_status_lock);
++      m_present_event_thread_run = false;
+       return VK_ERROR_INITIALIZATION_FAILED;
+    }
+ 
+@@ -460,6 +470,13 @@ VkResult swapchain::get_surface_compatible_formats(const VkImageCreateInfo &info
+          image_info.usage = info.usage;
+          image_info.flags = info.flags;
+ 
++         VkImageFormatListCreateInfo format_list = m_format_list_info;
++         if (m_has_format_list)
++         {
++            format_list.pNext = image_info.pNext;
++            image_info.pNext = &format_list;
++         }
++
+ #if WSI_IMAGE_COMPRESSION_CONTROL_SWAPCHAIN
+          VkImageCompressionControlEXT compression_control = {};
+          compression_control.sType = VK_STRUCTURE_TYPE_IMAGE_COMPRESSION_CONTROL_EXT;
+@@ -729,6 +746,13 @@ VkResult swapchain::create_swapchain_image(VkImageCreateInfo image_create_info,
+             image_info.usage = image_create_info.usage;
+             image_info.flags = image_create_info.flags;
+ 
++            VkImageFormatListCreateInfo format_list = m_format_list_info;
++            if (m_has_format_list)
++            {
++               format_list.pNext = image_info.pNext;
++               image_info.pNext = &format_list;
++            }
++
+             VkResult result = m_device_data.instance_data.disp.GetPhysicalDeviceImageFormatProperties2KHR(
+                m_device_data.physical_device, &image_info, &format_props);
+             if (result != VK_SUCCESS)
+@@ -792,7 +816,8 @@ VkResult swapchain::create_swapchain_image(VkImageCreateInfo image_create_info,
+    }
+    else if (m_shm_presenter)
+    {
+-      /* SHM path: needs HOST_VISIBLE + LINEAR for CPU readback */
++      /* SHM path: must be HOST_COHERENT (non-coherent HOST_CACHED returns stale zeros on Mali
++       * because Zink presents without an explicit HOST_READ barrier). */
+       VkMemoryPropertyFlags optimal = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+                                       VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+       VkMemoryPropertyFlags required = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+@@ -800,6 +825,7 @@ VkResult swapchain::create_swapchain_image(VkImageCreateInfo image_create_info,
+       TRY_LOG_CALL(image_data->external_mem.configure_for_host_visible(image_create_info, required, optimal));
+ 
+       image_create_info.tiling = VK_IMAGE_TILING_LINEAR;
++      m_image_create_info = image_create_info;
+       TRY_LOG(m_device_data.disp.CreateImage(m_device, &image_create_info, get_allocation_callbacks(), &image.image),
+               "Failed to create image for SHM");
+ 
+@@ -814,11 +840,14 @@ VkResult swapchain::create_swapchain_image(VkImageCreateInfo image_create_info,
+ void swapchain::present_event_thread()
+ {
+    auto thread_status_lock = std::unique_lock<std::mutex>(m_thread_status_lock);
+-   m_present_event_thread_run = true;
+ 
+    while (m_present_event_thread_run)
+    {
+-      if (error_has_occured())
++      /* Note: m_error_state starts as VK_NOT_READY (+1) until swapchain_base::init()
++       * finishes allocating images. Only exit on an actual negative VkResult error,
++       * otherwise this thread exits during init and causes get_free_buffer() to
++       * return VK_ERROR_OUT_OF_DATE_KHR every minImageCount frames. */
++      if (get_error_state() < 0)
+       {
+          break;
+       }
+@@ -990,7 +1019,9 @@ void swapchain::present_image(const pending_present_request &pending_present)
+    }
+    else
+    {
++      thread_status_lock.unlock();
+       present_result = m_shm_presenter->present_image(image_data, serial);
++      thread_status_lock.lock();
+ 
+       if (present_result != VK_SUCCESS)
+          WSI_LOG_ERROR("Failed to present image using SHM: %d", present_result);
+@@ -1010,6 +1041,7 @@ void swapchain::present_image(const pending_present_request &pending_present)
+ 
+ bool swapchain::free_image_found()
+ {
++   std::unique_lock<std::recursive_mutex> image_status_lock(m_image_status_mutex);
+    for (auto &img : m_swapchain_images)
+    {
+       if (img.status == swapchain_image::FREE)
+diff --git a/wsi/x11/swapchain.hpp b/wsi/x11/swapchain.hpp
+index 677e4c9..173f771 100644
+--- a/wsi/x11/swapchain.hpp
++++ b/wsi/x11/swapchain.hpp
+@@ -84,11 +84,13 @@ struct x11_image_data
+    fence_sync present_fence;
+ 
+    xcb_shm_seg_t shm_seg = XCB_NONE;
++   xcb_pixmap_t shm_pixmap = XCB_PIXMAP_NONE;
+    int shm_id = -1;
+    void *shm_addr = nullptr;
+    size_t shm_size = 0;
+ 
+    xcb_shm_seg_t shm_seg_alt = XCB_NONE;
++   xcb_pixmap_t shm_pixmap_alt = XCB_PIXMAP_NONE;
+    int shm_id_alt = -1;
+    void *shm_addr_alt = nullptr;
+    bool use_alt_buffer = false;
+@@ -312,7 +314,7 @@ private:
+    xcb_window_t m_root_window = XCB_NONE;
+ 
+    void present_event_thread();
+-   bool m_present_event_thread_run;
++   bool m_present_event_thread_run = false;
+    std::thread m_present_event_thread;
+    std::mutex m_thread_status_lock;
+    std::condition_variable m_thread_status_cond;
+diff --git a/wsi/x11/wayland_bypass.cpp b/wsi/x11/wayland_bypass.cpp
+index 6afa1bd..c35270b 100644
+--- a/wsi/x11/wayland_bypass.cpp
++++ b/wsi/x11/wayland_bypass.cpp
+@@ -180,8 +180,9 @@ void wayland_bypass::handle_registry_global(uint32_t name, const char *interface
+ {
+    if (strcmp(interface, "wl_compositor") == 0)
+    {
++      uint32_t bind_ver = version < 4 ? version : 4;
+       m_wl_compositor = static_cast<struct wl_compositor *>(
+-         wl_registry_bind(m_wl_registry, name, &wl_compositor_interface, 4));
++         wl_registry_bind(m_wl_registry, name, &wl_compositor_interface, bind_ver));
+    }
+    else if (strcmp(interface, "xdg_wm_base") == 0)
+    {
+@@ -397,7 +398,10 @@ VkResult wayland_bypass::present_image(x11_image_data *image_data)
+    }
+ 
+    wl_surface_attach(m_wl_surface, buffer, 0, 0);
+-   wl_surface_damage_buffer(m_wl_surface, 0, 0, INT32_MAX, INT32_MAX);
++   if (wl_proxy_get_version(reinterpret_cast<struct wl_proxy *>(m_wl_surface)) >= WL_SURFACE_DAMAGE_BUFFER_SINCE_VERSION)
++      wl_surface_damage_buffer(m_wl_surface, 0, 0, INT32_MAX, INT32_MAX);
++   else
++      wl_surface_damage(m_wl_surface, 0, 0, INT32_MAX, INT32_MAX);
+    wl_surface_commit(m_wl_surface);
+ 
+    int ret = wl_display_flush(m_wl_display);

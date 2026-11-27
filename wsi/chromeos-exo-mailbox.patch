@@ -1,0 +1,345 @@
+diff --git a/wsi/swapchain_base.cpp b/wsi/swapchain_base.cpp
+index 004d222..3b94fef 100644
+--- a/wsi/swapchain_base.cpp
++++ b/wsi/swapchain_base.cpp
+@@ -260,7 +260,7 @@ VkResult swapchain_base::init(VkDevice device, const VkSwapchainCreateInfoKHR *s
+    }
+ 
+    /* Init image to invalid values. */
+-   if (!m_swapchain_images.try_resize(swapchain_create_info->minImageCount))
++   if (!m_swapchain_images.try_resize(get_image_count(swapchain_create_info)))
+    {
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+diff --git a/wsi/swapchain_base.hpp b/wsi/swapchain_base.hpp
+index 4d6308f..1c20df1 100644
+--- a/wsi/swapchain_base.hpp
++++ b/wsi/swapchain_base.hpp
+@@ -467,6 +467,12 @@ protected:
+     *
+     * @return VK_SUCCESS on success or an error code otherwise.
+     */
++   /* Number of images to create; implementations may create more than minImageCount. */
++   virtual uint32_t get_image_count(const VkSwapchainCreateInfoKHR *swapchain_create_info)
++   {
++      return swapchain_create_info->minImageCount;
++   }
++
+    virtual VkResult init_platform(VkDevice device, const VkSwapchainCreateInfoKHR *swapchain_create_info,
+                                   bool &use_presentation_thread) = 0;
+ 
+diff --git a/wsi/wayland/swapchain.cpp b/wsi/wayland/swapchain.cpp
+index 23a4e50..2b5e8c2 100644
+--- a/wsi/wayland/swapchain.cpp
++++ b/wsi/wayland/swapchain.cpp
+@@ -36,6 +36,11 @@
+ #include <functional>
+ 
+ #include "swapchain.hpp"
++#include <atomic>
++namespace { std::atomic<long> P_gfb_us{0}, P_gfb_n{0}, P_pres_us{0}; std::atomic<int> P_commit{0}, P_frame{0}, P_drop{0}, P_rel{0}, P_force{0}, P_present{0};
++void prof_tick() { static auto last = std::chrono::steady_clock::now(); static bool on = getenv("WSI_PROF") != nullptr;
++ if (!on) return; auto n = std::chrono::steady_clock::now(); if (n - last < std::chrono::seconds(1)) return; last = n;
++ fprintf(stderr, "WSIPROF gfb_n=%ld gfb_ms=%ld pres_ms=%ld present=%d commit=%d frame=%d drop=%d release=%d force=%d\n", P_gfb_n.exchange(0), P_gfb_us.exchange(0)/1000, P_pres_us.exchange(0)/1000, P_present.exchange(0), P_commit.exchange(0), P_frame.exchange(0), P_drop.exchange(0), P_rel.exchange(0), P_force.exchange(0)); } }
+ #include "util/drm/drm_utils.hpp"
+ #include "util/format_modifiers.hpp"
+ #include "util/helpers.hpp"
+@@ -69,7 +74,26 @@ swapchain::swapchain(layer::device_private_data &dev_data, const VkAllocationCal
+ 
+ swapchain::~swapchain()
+ {
++   {
++      std::lock_guard<std::mutex> lk(m_mbx_mutex);
++      if (m_mbx_pending >= 0)
++      {
++         int idx = m_mbx_pending;
++         m_mbx_pending = -1;
++         unpresent_image(idx);
++      }
++   }
+    teardown();
++   if (m_mbx_cb != nullptr)
++   {
++      wl_callback_destroy(m_mbx_cb);
++      m_mbx_cb = nullptr;
++   }
++   if (m_mbx_surface_wrapper != nullptr)
++   {
++      wl_proxy_wrapper_destroy(reinterpret_cast<wl_proxy *>(m_mbx_surface_wrapper));
++      m_mbx_surface_wrapper = nullptr;
++   }
+ 
+    if (m_wsi_allocator != nullptr)
+    {
+@@ -165,6 +189,21 @@ VkResult swapchain::init_platform(VkDevice device, const VkSwapchainCreateInfoKH
+    use_presentation_thread =
+       WAYLAND_FIFO_PRESENTATION_THREAD_ENABLED && (m_present_mode != VK_PRESENT_MODE_MAILBOX_KHR);
+ 
++   const char *legacy = getenv("WSI_WAYLAND_LEGACY_MAILBOX");
++   m_mailbox = (m_present_mode == VK_PRESENT_MODE_MAILBOX_KHR) && !(legacy && legacy[0] == '1');
++   if (m_mailbox)
++   {
++      m_mbx_surface_wrapper = reinterpret_cast<wl_surface *>(wl_proxy_create_wrapper(m_surface));
++      if (m_mbx_surface_wrapper == nullptr)
++      {
++         m_mailbox = false;
++      }
++      else
++      {
++         wl_proxy_set_queue(reinterpret_cast<wl_proxy *>(m_mbx_surface_wrapper), m_buffer_queue);
++      }
++   }
++
+    return VK_SUCCESS;
+ }
+ 
+@@ -176,6 +215,7 @@ VWL_CAPI_CALL(void) buffer_release(void *data, struct wl_buffer *wayl_buffer) VW
+ 
+ void swapchain::release_buffer(struct wl_buffer *wayl_buffer)
+ {
++   P_rel++;
+    uint32_t i;
+    for (i = 0; i < m_swapchain_images.size(); i++)
+    {
+@@ -540,14 +580,14 @@ VkResult swapchain::create_swapchain_image(VkImageCreateInfo image_create_info,
+    return m_device_data.disp.CreateImage(m_device, &m_image_create_info, get_allocation_callbacks(), &image.image);
+ }
+ 
+-void swapchain::present_image(const pending_present_request &pending_present)
++void swapchain::commit_image(const pending_present_request &pending_present, bool request_frame)
+ {
+    int res;
+    wayland_image_data *image_data =
+       reinterpret_cast<wayland_image_data *>(m_swapchain_images[pending_present.image_index].data);
+ 
+    /* if a frame is already pending, wait for a hint to present again */
+-   if (!m_wsi_surface->wait_next_frame_event())
++   if (!m_mailbox && !m_wsi_surface->wait_next_frame_event())
+    {
+       set_error_state(VK_ERROR_SURFACE_LOST_KHR);
+    }
+@@ -580,6 +620,22 @@ void swapchain::present_image(const pending_present_request &pending_present)
+       }
+    }
+ 
++   P_commit++;
++   if (request_frame)
++   {
++      static const wl_callback_listener mbx_listener = {
++         [](void *data, struct wl_callback *cb, uint32_t) {
++            reinterpret_cast<swapchain *>(data)->mailbox_frame_done(cb);
++         }
++      };
++      m_mbx_cb = wl_surface_frame(m_mbx_surface_wrapper);
++      if (m_mbx_cb != nullptr)
++      {
++         wl_callback_add_listener(m_mbx_cb, &mbx_listener, this);
++         m_mbx_cb_time = std::chrono::steady_clock::now();
++      }
++   }
++
+    wl_surface_commit(m_surface);
+    res = wl_display_flush(m_display);
+    if (res < 0)
+@@ -596,6 +652,103 @@ void swapchain::present_image(const pending_present_request &pending_present)
+    }
+ }
+ 
++void swapchain::present_image(const pending_present_request &pending_present)
++{
++   if (!m_mailbox)
++   {
++      commit_image(pending_present, false);
++      return;
++   }
++
++   int dropped = -1;
++   P_present++; prof_tick();
++   struct T__ { std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now(); ~T__(){ P_pres_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-t).count(); } } t__;
++   {
++      std::lock_guard<std::mutex> lk(m_mbx_mutex);
++      if (m_mbx_cb == nullptr)
++      {
++         /* Compositor is ready for a new frame: commit now. */
++         commit_image(pending_present, true);
++      }
++      else
++      {
++         /* A commit is already waiting for its frame: keep only the latest image. */
++         dropped = m_mbx_pending;
++         m_mbx_pending = static_cast<int>(pending_present.image_index);
++         m_mbx_req = pending_present;
++      }
++   }
++   if (dropped >= 0)
++   {
++      /* Never sent to the compositor: hand it straight back to the application. */
++      P_drop++;
++      unpresent_image(dropped);
++   }
++
++   /* Non-blocking: process frame callbacks / buffer releases already received. */
++   dispatch_queue(m_display, m_buffer_queue, 0);
++}
++
++uint32_t swapchain::get_image_count(const VkSwapchainCreateInfoKHR *swapchain_create_info)
++{
++   /* MAILBOX on exo: when the surface is on a hardware overlay, exo holds up to
++    * three buffers (on screen, queued for the next flip, previous one released a
++    * frame late). Measured on cube: 4 imgs -> ~4k FPS, 5 -> ~13k, 6 -> ~15.7k.
++    * WSI_WAYLAND_MAILBOX_IMAGES overrides the minimum (default 6). */
++   uint32_t n = swapchain_create_info->minImageCount;
++   const char *legacy = getenv("WSI_WAYLAND_LEGACY_MAILBOX");
++   if (swapchain_create_info->presentMode == VK_PRESENT_MODE_MAILBOX_KHR && !(legacy && legacy[0] == '1'))
++   {
++      uint32_t want = 6;
++      if (const char *e = getenv("WSI_WAYLAND_MAILBOX_IMAGES"))
++      {
++         long v = strtol(e, nullptr, 10);
++         if (v >= 2 && v <= 16)
++         {
++            want = static_cast<uint32_t>(v);
++         }
++      }
++      if (n < want)
++      {
++         n = want;
++      }
++   }
++   return n;
++}
++
++void swapchain::mailbox_frame_done(struct wl_callback *cb)
++{
++   std::lock_guard<std::mutex> lk(m_mbx_mutex);
++   if (cb != m_mbx_cb)
++   {
++      return;
++   }
++   wl_callback_destroy(m_mbx_cb);
++   m_mbx_cb = nullptr;
++   P_frame++;
++   if (m_mbx_pending >= 0)
++   {
++      m_mbx_pending = -1;
++      commit_image(m_mbx_req, true);
++   }
++}
++
++void swapchain::mailbox_force_pending_if_stale()
++{
++   /* exo stops sending frame callbacks for hidden/minimized windows: do not
++    * keep the latest image hostage forever, commit it anyway after 100 ms. */
++   std::lock_guard<std::mutex> lk(m_mbx_mutex);
++   if (m_mbx_cb != nullptr && m_mbx_pending >= 0 &&
++       std::chrono::steady_clock::now() - m_mbx_cb_time > std::chrono::milliseconds(100))
++   {
++      wl_callback_destroy(m_mbx_cb);
++      m_mbx_cb = nullptr;
++      m_mbx_pending = -1;
++      P_force++;
++      commit_image(m_mbx_req, true);
++   }
++}
++
+ void swapchain::destroy_image(swapchain_image &image)
+ {
+    std::unique_lock<std::recursive_mutex> image_status_lock(m_image_status_mutex);
+@@ -654,10 +807,44 @@ VkResult swapchain::get_free_buffer(uint64_t *timeout)
+     * events are returned, even if no events are dispatched to the buffer
+     * queue. Therefore dispatch repeatedly until a buffer has been freed.
+     */
+-   do
++   auto g0__ = std::chrono::steady_clock::now();
++   struct G__ { std::chrono::steady_clock::time_point t; ~G__(){ P_gfb_n++; P_gfb_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-t).count(); } } g__{g0__};
++   if (m_mailbox)
+    {
+-      res = dispatch_queue(m_display, m_buffer_queue, ms_timeout);
+-   } while (!free_image_found() && res > 0);
++      const auto deadline = (ms_timeout == INT_MAX) ? std::chrono::steady_clock::time_point::max() :
++                            std::chrono::steady_clock::now() + std::chrono::milliseconds(ms_timeout);
++      for (;;)
++      {
++         int slice = 20;
++         if (deadline != std::chrono::steady_clock::time_point::max())
++         {
++            auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
++            slice = static_cast<int>(left < 0 ? 0 : (left < 20 ? left : 20));
++         }
++         res = dispatch_queue(m_display, m_buffer_queue, slice);
++         if (res < 0 || free_image_found())
++         {
++            break;
++         }
++         mailbox_force_pending_if_stale();
++         if (free_image_found())
++         {
++            res = 1;
++            break;
++         }
++         if (res == 0 && std::chrono::steady_clock::now() >= deadline)
++         {
++            break;
++         }
++      }
++   }
++   else
++   {
++      do
++      {
++         res = dispatch_queue(m_display, m_buffer_queue, ms_timeout);
++      } while (!free_image_found() && res > 0);
++   }
+ 
+    if (res > 0)
+    {
+diff --git a/wsi/wayland/swapchain.hpp b/wsi/wayland/swapchain.hpp
+index 951204b..f317ec8 100644
+--- a/wsi/wayland/swapchain.hpp
++++ b/wsi/wayland/swapchain.hpp
+@@ -23,6 +23,8 @@
+  */
+ 
+ #pragma once
++#include <mutex>
++#include <chrono>
+ 
+ #include "wsi/swapchain_base.hpp"
+ #include "wl_helpers.hpp"
+@@ -128,6 +130,8 @@ protected:
+     */
+    void present_image(const pending_present_request &pending_present) override;
+ 
++   uint32_t get_image_count(const VkSwapchainCreateInfoKHR *swapchain_create_info) override;
++
+    /**
+     * @brief Method to release a swapchain image
+     *
+@@ -207,6 +211,27 @@ private:
+    /* The queue on which we dispatch buffer related events, mostly buffer_release */
+    struct wl_event_queue *m_buffer_queue;
+ 
++   /*
++    * ChromeOS: client-side MAILBOX. At most one wl_surface.commit per compositor
++    * frame callback; presents in between replace a single "latest" image and the
++    * replaced one is returned to the application at once. Without this, exo holds
++    * every committed buffer until the next vblank as soon as it promotes the
++    * surface to a hardware overlay, which caps MAILBOX at the refresh rate.
++    */
++public:
++   void mailbox_frame_done(struct wl_callback *cb);
++
++private:
++   void commit_image(const pending_present_request &pending_present, bool request_frame);
++   void mailbox_force_pending_if_stale();
++   bool m_mailbox = false;
++   std::mutex m_mbx_mutex;
++   struct wl_surface *m_mbx_surface_wrapper = nullptr; /* m_surface proxy on m_buffer_queue */
++   struct wl_callback *m_mbx_cb = nullptr;
++   std::chrono::steady_clock::time_point m_mbx_cb_time;
++   int m_mbx_pending = -1;
++   pending_present_request m_mbx_req{};
++
+    /**
+     * @brief Handle to the WSI allocator.
+     */

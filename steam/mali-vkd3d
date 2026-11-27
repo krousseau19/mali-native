@@ -1,0 +1,99 @@
+#!/bin/sh
+# Run a Steam/Proton DX12 game natively on the ChromeOS Mali GPU via
+# vkd3d-proton -> libmali Vulkan (/dev/mali0). Same Vulkan safety settings as
+# mali-proton, but WITHOUT WineD3D/Zink (PROTON_USE_WINED3D would disable vkd3d-proton).
+#
+# Steam launch options usage:
+#   mali-vkd3d %command%
+
+if [ "$#" -eq 0 ]; then
+    echo "Usage: mali-vkd3d <command> [args...]" >&2
+    echo "Steam launch option: mali-vkd3d %command%" >&2
+    exit 2
+fi
+
+# Keep VTEST_SOCKET_NAME: winex11/explorer still uses virpipe GL from test_steam_mali.sh.
+unset VN_DEBUG
+unset PROTON_USE_WINED3D
+unset PROTON_NO_D3D12
+# Strip Steam/Proton ARM64 Valve layers and Fossilize (interfere with libmali + vulkan-wsi-layer).
+unset VK_INSTANCE_LAYERS
+unset ENABLE_VK_LAYER_VALVE_steam_fossilize_1
+export DISABLE_VK_LAYER_VALVE_steam_fossilize_1=1
+export WSI_NO_WAYLAND_BYPASS="${WSI_NO_WAYLAND_BYPASS:-1}"
+
+# Do NOT enable MALI_COMPAT_ZINK_SAFE here: it hides VK_KHR_dynamic_rendering,
+# VK_EXT_dynamic_rendering_unused_attachments and VK_KHR_maintenance6, which are
+# REQUIRED by vkd3d-proton. Only cap in-flight submissions.
+export MALI_COMPAT_ZINK_SAFE=0
+export MALI_COMPAT_MAX_INFLIGHT="${MALI_COMPAT_MAX_INFLIGHT:-3}"
+# vkd3d-proton requires storageTexelBufferOffsetSingleTexelAlignment (libmali: 64B).
+# Faked by VK_LAYER_mali_compat; misaligned views are reported in the log.
+export MALI_COMPAT_FAKE_TEXEL_ALIGN=1
+# vkd3d-proton requires robustBufferAccess2/robustImageAccess2 (libmali: no).
+export MALI_COMPAT_FAKE_ROBUSTNESS2=1
+# BC1..BC7 textures emulated by VK_LAYER_mali_compat (CPU decode at submit).
+export MALI_COMPAT_EMULATE_BC=1
+# Transcode BCn -> ETC2/EAC (native compressed formats on Mali) instead of
+# decompressing: ~x4 less texture memory. BC6H / BC4-5 SNORM stay uncompressed.
+export MALI_COMPAT_BC_TRANSCODE="${MALI_COMPAT_BC_TRANSCODE:-1}"
+# D3D12 render passes without any attachment get renderArea 65536x65536 x256 layers
+# from vkd3d-proton -> libmali tiler OoM / DEVICE_LOST. Clamp them.
+export MALI_COMPAT_CLAMP_NOATT="${MALI_COMPAT_CLAMP_NOATT:-1}"
+# On DEVICE_LOST, dump libmali's VK_EXT_device_fault report -> /tmp/mali-compat-fault.log
+export MALI_COMPAT_FAULT_REPORT="${MALI_COMPAT_FAULT_REPORT:-1}"
+# Pre-fill new descriptor sets with null-resource descriptors: a never-written
+# storage-buffer descriptor reads GPU VA 0+offset on Mali (TRANSLATION_FAULT),
+# whereas AMD/NVIDIA zero descriptors act as null. Seen in MH Rise.
+export MALI_COMPAT_INIT_DESCRIPTORS="${MALI_COMPAT_INIT_DESCRIPTORS:-1}"
+# Mali native max = FL 11_0 (no vertexPipelineStoresAndAtomics, no sparse). Override.
+export VKD3D_FEATURE_LEVEL="${VKD3D_FEATURE_LEVEL:-12_0}"
+
+# Keep DXVK's dxgi.dll: vkd3d-proton swapchains only work through its
+# IDXGIVkSwapChainFactory (Wine's builtin dxgi -> swapchain fails -> crash).
+# DXVK requires shaderClip/CullDistance to list the Mali adapter: faked by the layer.
+export MALI_COMPAT_FAKE_CLIPCULL=1
+# libmali crashes (NULL+0x50) compiling SPIR-V with BuiltIn ClipDistance: emulate it
+# (varying + fragment discard). Also reports shaderClip/CullDistance.
+export MALI_COMPAT_EMULATE_CLIP=1
+# On the first VK_ERROR_DEVICE_LOST: write the fault report, then kill the game after
+# 3 s instead of letting it run on a dead GPU (2026-11-25: RAM filled up, whole
+# Chromebook went down). MALI_COMPAT_EXIT_ON_DEVICE_LOST=0 to keep the old behaviour.
+export MALI_COMPAT_EXIT_ON_DEVICE_LOST="${MALI_COMPAT_EXIT_ON_DEVICE_LOST:-1}"
+# Log native crashes inside vkCreateGraphicsPipelines -> /tmp/mali-compat-crash.log
+export MALI_COMPAT_CRASHLOG="${MALI_COMPAT_CRASHLOG:-1}"
+
+# Native Mali Vulkan ICD + WSI/compat layers.
+export VK_DRIVER_FILES=/usr/local/lib/mali-native/mali_icd.json
+export VK_ICD_FILENAMES=/usr/local/lib/mali-native/mali_icd.json
+export VK_ADD_IMPLICIT_LAYER_PATH=/usr/local/lib/mali-native/layers
+
+# Diagnostics WITHOUT PROTON_LOG (its +seh tracing produced a 2GB log in 30s
+# because the game's DRM raises thousands of exceptions).
+export WINEDEBUG="${WINEDEBUG:-err+all,fixme-all,warn+dxgi}"
+export VKD3D_DEBUG="${VKD3D_DEBUG:-warn}"
+export VKD3D_LOG_FILE="${VKD3D_LOG_FILE:-/tmp/vkd3d-$SteamGameId.log}"
+export DXVK_LOG_PATH="${DXVK_LOG_PATH:-/tmp}"
+
+# libmali advertises all system RAM (15 GiB) as VRAM and has no memory_budget:
+# games then keep far too many (x4..x8 inflated, BC-emulated) textures resident.
+export MALI_COMPAT_HEAP_SIZE_MB="${MALI_COMPAT_HEAP_SIZE_MB:-4096}"
+# Hidden tail padding per VkDeviceMemory: small GPU over-reads past a buffer end
+# fault on Mali (separately mapped allocations) instead of reading neighbour VRAM.
+export MALI_COMPAT_MEM_PAD_KB="${MALI_COMPAT_MEM_PAD_KB:-256}"
+# Persistent libmali pipeline cache (driver binaries), one file per game:
+# avoids recompiling every pipeline on each launch.
+mkdir -p "$HOME/.cache/mali-compat" 2>/dev/null
+export MALI_COMPAT_PIPELINE_CACHE="${MALI_COMPAT_PIPELINE_CACHE:-$HOME/.cache/mali-compat/pipelines-${SteamGameId:-default}.bin}"
+# MALI_COMPAT_PIPELINE_CACHE=0 in launch options disables it
+[ "$MALI_COMPAT_PIPELINE_CACHE" = "0" ] && unset MALI_COMPAT_PIPELINE_CACHE
+export DXVK_CONFIG="dxgi.maxDeviceMemory = ${MALI_COMPAT_HEAP_SIZE_MB}${DXVK_CONFIG:+; $DXVK_CONFIG}"
+
+LOGFILE="${MALI_VKD3D_LOG:-/tmp/mali-vkd3d-${SteamGameId:-game}.log}"
+
+# Kernel settings + memory watchdog (PSI / MemAvailable): shared with mali-proton.
+GUARD_LIB="${MALI_GUARD_LIB:-/usr/local/lib/mali-native/mali-game-guard.sh}"
+if [ -r "$GUARD_LIB" ]; then . "$GUARD_LIB"; else echo "mali-vkd3d: $GUARD_LIB missing -> no memory watchdog" >> "$LOGFILE.wmark"; fi
+
+# Wine/vkd3d/DXVK stderr -> small per-game log (Steam console otherwise).
+exec "$@" 2>"$LOGFILE"

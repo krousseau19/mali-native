@@ -1,0 +1,8 @@
+#!/bin/bash
+# Wrapper: preloads libvkshim.so so llama-server registers the Vulkan backend (native Mali)
+D="$(dirname "$(readlink -f "$0")")"
+export LD_PRELOAD="$D/libvkshim.so${LD_PRELOAD:+:$LD_PRELOAD}"
+# Mali coopmat path is slow: pp256 27 -> 95 t/s when disabled (LMS_VK_COOPMAT=1 re-enables it)
+[ "${LMS_VK_COOPMAT:-0}" = 1 ] || export GGML_VK_DISABLE_COOPMAT=1
+echo "=== $(date) $*" >> /tmp/lms-vk-server.log
+exec "$D/llama-server.real" "$@" 2> >(tee -a /tmp/lms-vk-server.log >&2)

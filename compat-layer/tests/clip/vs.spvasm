@@ -1,0 +1,43 @@
+OpCapability Shader
+OpCapability ClipDistance
+OpMemoryModel Logical GLSL450
+OpEntryPoint Vertex %main "main" %vid %pos %clip
+OpDecorate %vid BuiltIn VertexIndex
+OpDecorate %pos BuiltIn Position
+OpDecorate %clip BuiltIn ClipDistance
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%int = OpTypeInt 32 1
+%uint = OpTypeInt 32 0
+%v4 = OpTypeVector %float 4
+%bool = OpTypeBool
+%uint1 = OpConstant %uint 1
+%arr = OpTypeArray %float %uint1
+%p_in_int = OpTypePointer Input %int
+%p_out_v4 = OpTypePointer Output %v4
+%p_out_arr = OpTypePointer Output %arr
+%p_out_f = OpTypePointer Output %float
+%vid = OpVariable %p_in_int Input
+%pos = OpVariable %p_out_v4 Output
+%clip = OpVariable %p_out_arr Output
+%i0 = OpConstant %int 0
+%i1 = OpConstant %int 1
+%i2 = OpConstant %int 2
+%f3 = OpConstant %float 3
+%fm1 = OpConstant %float -1
+%fh = OpConstant %float 0.5
+%f1 = OpConstant %float 1
+%main = OpFunction %void None %fn
+%l = OpLabel
+%v = OpLoad %int %vid
+%is1 = OpIEqual %bool %v %i1
+%is2 = OpIEqual %bool %v %i2
+%x = OpSelect %float %is1 %f3 %fm1
+%y = OpSelect %float %is2 %f3 %fm1
+%p = OpCompositeConstruct %v4 %x %y %fh %f1
+OpStore %pos %p
+%cp = OpAccessChain %p_out_f %clip %i0
+OpStore %cp %x
+OpReturn
+OpFunctionEnd

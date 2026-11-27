@@ -1,0 +1,36 @@
+#!/bin/sh
+# Run a command using ChromeOS's native proprietary Mali Vulkan ICD + WSI layer
+# (Compute / Headless + Wayland / X11 zero-copy DMA-BUF) while keeping
+# Virtio-GPU Venus as the system default.
+
+BASE_DIR="/usr/local/lib/mali-native"
+ICD_JSON="$BASE_DIR/mali_icd.json"
+LAYER_DIR="$BASE_DIR/layers"
+
+if [ ! -f "$ICD_JSON" ]; then
+    echo "mali-vk: missing ICD file: $ICD_JSON" >&2
+    exit 1
+fi
+
+if [ "$#" -eq 0 ]; then
+    echo "Usage: mali-vk <command> [args...]" >&2
+    echo "Examples:" >&2
+    echo "  mali-vk vulkaninfo --summary" >&2
+    echo "  mali-vk vkcube --wsi wayland" >&2
+    echo "  mali-vk vkcube --wsi xcb" >&2
+    echo "  mali-vk /usr/local/opt/Geekbench-6.7.1-LinuxARMPreview/geekbench6 --gpu Vulkan" >&2
+    exit 2
+fi
+
+export VK_DRIVER_FILES="$ICD_JSON"
+export VK_ICD_FILENAMES="$ICD_JSON"
+if [ -d "$LAYER_DIR" ]; then
+    if [ -n "${VK_ADD_IMPLICIT_LAYER_PATH:-}" ]; then
+        export VK_ADD_IMPLICIT_LAYER_PATH="$LAYER_DIR:$VK_ADD_IMPLICIT_LAYER_PATH"
+    else
+        export VK_ADD_IMPLICIT_LAYER_PATH="$LAYER_DIR"
+    fi
+fi
+unset VN_DEBUG
+
+exec "$@"

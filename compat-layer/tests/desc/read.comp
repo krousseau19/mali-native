@@ -1,0 +1,12 @@
+#version 450
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 0) buffer Out { uint v[4]; } o;
+layout(set = 1, binding = 0) buffer SB { uint d[]; } sb[];
+layout(set = 2, binding = 0) uniform texture2D tex[];
+layout(push_constant) uniform P { uint idx; uint which; } pc;
+void main() {
+  if (pc.which == 0u) o.v[0] = sb[nonuniformEXT(pc.idx)].d[1000];
+  else o.v[1] = uint(texelFetch(tex[nonuniformEXT(pc.idx)], ivec2(3, 3), 0).x * 255.0);
+}

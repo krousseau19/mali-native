@@ -1,0 +1,37 @@
+NATIVE GPU BENCHMARKS (mali-vk, libmali r51p0, WSI mailbox) -- 2026-11-24
+
+== vkpeak (nihui/vkpeak f37dab4) : mali-vk vkpeak 0
+device       = Mali-G925-Immortalis
+driver       = Mali-G925-Immortalis / v1.r51p0-00eac0.ff5a83194cde1a92f92701a0328afb4b
+fp32-scalar  = 3377.95 GFLOPS
+fp32-vec4    = 3654.59 GFLOPS
+fp16-scalar  = 3382.92 GFLOPS
+fp16-vec4    = 7007.81 GFLOPS
+fp16-matrix  = 3818.39 GFLOPS
+fp64-scalar  = 0.00 GFLOPS
+fp64-vec4    = 0.00 GFLOPS
+int32-scalar = 473.84 GIOPS
+int32-vec4   = 480.86 GIOPS
+int16-scalar = 451.57 GIOPS
+int16-vec4   = 953.31 GIOPS
+int64-scalar = 116.87 GIOPS
+int64-vec4   = 114.61 GIOPS
+int8-dotprod = 13576.31 GIOPS
+int8-matrix  = 15152.79 GIOPS
+bf16-dotprod = 0.00 GFLOPS
+bf16-matrix  = 0.00 GFLOPS
+fp8-matrix   = 0.00 GFLOPS
+bf8-matrix   = 0.00 GFLOPS
+fp6-matrix   = 0.00 GFLOPS
+bf6-matrix   = 0.00 GFLOPS
+fp4-matrix   = 0.00 GFLOPS
+copy-h2h     = 19.42 GBPS
+copy-h2d     = 20.83 GBPS
+copy-d2h     = 2.36 GBPS
+copy-d2d     = 26.61 GBPS
+
+== vkmark 800x600 (default): 13017   | Venus in chard ~3900-4700 (before the WSI mailbox fix: 6004)
+== vkmark 1920x1080        : 3919    | Venus in chard 2372 (last scenes capped at 60 FPS)
+
+Geekbench 6 Preview Linux ARM: no local score (upload required, not done).
+Geekbench 7 Preview: no GPU test on Linux ARM.
