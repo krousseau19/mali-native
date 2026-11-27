@@ -1014,8 +1014,10 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkFreeCommandBuffers(
 {
     DeviceEntry *de = get_device_entry(device);
     for (uint32_t i = 0; i < count; i++)
-        if (cbs[i])
+        if (cbs[i]) {
             cmdrec_destroy(cbs[i]);
+            trace_cb_free(cbs[i]);
+        }
     if (de && de->next_FreeCommandBuffers)
         de->next_FreeCommandBuffers(device, pool, count, cbs);
 }
@@ -1029,6 +1031,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkBeginCommandBuffer(
     CmdRec *r = cmdrec_get(cb, 0, de);
     if (r)
         cmdrec_reset(r);
+    trace_cb_begin(cb);
     return de->next_BeginCommandBuffer(cb, bi);
 }
 

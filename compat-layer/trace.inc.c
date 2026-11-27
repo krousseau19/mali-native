@@ -1,0 +1,355 @@
+/* ---- MALI_COMPAT_TRACE=1: which pipelines were on the GPU when it faulted ----
+ *
+ * Every pipeline gets the FNV-64 hash of each stage's SPIR-V. vkCmdBindPipeline
+ * records, per command buffer, the pipelines it uses; every submit snapshots the
+ * pipelines of its command buffers into a ring. On VK_ERROR_DEVICE_LOST the ring
+ * (most recent submits first) goes to /tmp/mali-compat-trace.log and the SPIR-V of
+ * those pipelines to /tmp/mali-trace-spv/<hash>.spv.
+ *
+ * MALI_COMPAT_SKIP_PIPE=<hash>[,<hash>...]: draws/dispatches issued while a
+ * pipeline with a matching stage hash is bound are dropped (bisect the culprit).
+ */
+
+typedef struct {
+    uint64_t h[5];
+    uint32_t st[5];
+    uint8_t n, bp, skip;
+    uint32_t id;
+} TPipe;
+
+typedef struct {
+    uint32_t *p;       /* pipeline ids, in bind order (consecutive duplicates folded) */
+    uint32_t n, cap;
+    uint8_t skip_g, skip_c;
+} TCb;
+
+#define TR_RING 24
+#define TR_MAXP 512
+typedef struct {
+    uint64_t seq;
+    VkQueue queue;
+    double t;
+    uint32_t ncb, binds, np;
+    uint32_t p[TR_MAXP];
+} TSubmit;
+
+static U64Map g_tpipes;            /* VkPipeline -> TPipe */
+static U64Map g_tcbs;              /* VkCommandBuffer -> TCb */
+static U64Map g_tspv;              /* stage hash -> SpvBlob (copy kept for the dump) */
+static TPipe **g_tbyid;            /* id -> TPipe */
+static uint32_t g_tnext = 1, g_tcap;
+static TSubmit g_tring[TR_RING];
+static uint64_t g_tseq;
+static pthread_mutex_t g_tlock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t g_skip[16];
+static int g_nskip = -1;
+
+static int trace_skip_count(void)
+{
+    if (g_nskip < 0) {
+        g_nskip = 0;
+        const char *e = getenv("MALI_COMPAT_SKIP_PIPE");
+        while (e && *e && g_nskip < 16) {
+            char *end;
+            uint64_t v = strtoull(e, &end, 16);
+            if (end == e) break;
+            g_skip[g_nskip++] = v;
+            fprintf(stderr, "mali-compat: TRACE skipping draws of pipelines with stage %016llx\n", (unsigned long long)v);
+            e = (*end == ',') ? end + 1 : end;
+        }
+    }
+    return g_nskip;
+}
+
+static int trace_enabled(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("MALI_COMPAT_TRACE");
+        v = (e && e[0] == '1') || trace_skip_count() > 0;
+        if (v) fprintf(stderr, "mali-compat: TRACE enabled (pipelines in flight dumped on DEVICE_LOST)\n");
+    }
+    return v;
+}
+
+static uint64_t fnv64(const uint32_t *w, size_t n)
+{
+    uint64_t h = 0xcbf29ce484222325ull;
+    const uint8_t *b = (const uint8_t *)w;
+    for (size_t i = 0; i < n * 4; i++) { h ^= b[i]; h *= 0x100000001b3ull; }
+    return h;
+}
+
+static void trace_note_pipeline(VkPipeline pipe, int bp, uint32_t nst, const VkPipelineShaderStageCreateInfo *st)
+{
+    if (!trace_enabled() || !pipe) return;
+    TPipe *tp = (TPipe *)calloc(1, sizeof(*tp));
+    if (!tp) return;
+    tp->bp = (uint8_t)bp;
+    for (uint32_t i = 0; i < nst && tp->n < 5; i++) {
+        const uint32_t *code = NULL; size_t words = 0; int hc = 0;
+        if (!clip_stage_code(&st[i], &code, &words, &hc) || !code) continue;
+        uint64_t h = fnv64(code, words);
+        tp->h[tp->n] = h;
+        tp->st[tp->n] = st[i].stage;
+        tp->n++;
+        for (int k = 0; k < trace_skip_count(); k++)
+            if (g_skip[k] == h) tp->skip = 1;
+        pthread_mutex_lock(&g_tlock);
+        if (!u64map_get(&g_tspv, h)) {
+            SpvBlob *b = (SpvBlob *)malloc(sizeof(*b));
+            if (b && (b->code = (uint32_t *)malloc(words * 4))) {
+                memcpy(b->code, code, words * 4);
+                b->size = words * 4;
+                b->has_clip = hc;
+                u64map_put(&g_tspv, h, b);
+            } else free(b);
+        }
+        pthread_mutex_unlock(&g_tlock);
+    }
+    pthread_mutex_lock(&g_tlock);
+    if (g_tnext >= g_tcap) {
+        uint32_t nc = g_tcap ? g_tcap * 2 : 4096;
+        TPipe **nb = (TPipe **)realloc(g_tbyid, nc * sizeof(*nb));
+        if (!nb) { pthread_mutex_unlock(&g_tlock); free(tp); return; }
+        memset(nb + g_tcap, 0, (nc - g_tcap) * sizeof(*nb));
+        g_tbyid = nb; g_tcap = nc;
+    }
+    tp->id = g_tnext++;
+    g_tbyid[tp->id] = tp;
+    u64map_put(&g_tpipes, HKEY(pipe), tp);
+    pthread_mutex_unlock(&g_tlock);
+}
+
+static TCb *trace_cb(VkCommandBuffer cb, int create)
+{
+    TCb *t = (TCb *)u64map_get(&g_tcbs, HKEY(cb));
+    if (!t && create) {
+        t = (TCb *)calloc(1, sizeof(*t));
+        if (t) u64map_put(&g_tcbs, HKEY(cb), t);
+    }
+    return t;
+}
+
+static void trace_cb_begin(VkCommandBuffer cb)
+{
+    if (!trace_enabled()) return;
+    pthread_mutex_lock(&g_tlock);
+    TCb *t = trace_cb(cb, 0);
+    if (t) { t->n = 0; t->skip_g = t->skip_c = 0; }
+    pthread_mutex_unlock(&g_tlock);
+}
+
+static void trace_cb_free(VkCommandBuffer cb)
+{
+    if (!trace_enabled()) return;
+    pthread_mutex_lock(&g_tlock);
+    TCb *t = (TCb *)u64map_del(&g_tcbs, HKEY(cb));
+    pthread_mutex_unlock(&g_tlock);
+    if (t) { free(t->p); free(t); }
+}
+
+static VKAPI_ATTR void VKAPI_CALL trace_vkCmdBindPipeline(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipeline pipe)
+{
+    DeviceEntry *de = get_device_entry(cb);
+    if (!de || !de->next_CmdBindPipeline) return;
+    pthread_mutex_lock(&g_tlock);
+    TPipe *tp = (TPipe *)u64map_get(&g_tpipes, HKEY(pipe));
+    TCb *t = trace_cb(cb, 1);
+    if (t) {
+        uint32_t id = tp ? tp->id : 0;
+        if (!t->n || t->p[t->n - 1] != id) {
+            if (t->n == t->cap) {
+                uint32_t nc = t->cap ? t->cap * 2 : 64;
+                uint32_t *np = nc <= 65536 ? (uint32_t *)realloc(t->p, nc * sizeof(*np)) : NULL;
+                if (np) { t->p = np; t->cap = nc; }
+            }
+            if (t->n < t->cap) t->p[t->n++] = id;
+        }
+        uint8_t s = tp && tp->skip;
+        if (bp == VK_PIPELINE_BIND_POINT_COMPUTE) t->skip_c = s; else t->skip_g = s;
+        if (s) {
+            static uint32_t told[64]; static int nt;
+            int seen = 0;
+            for (int i = 0; i < nt; i++) if (told[i] == tp->id) seen = 1;
+            if (!seen && nt < 64) {
+                told[nt++] = tp->id;
+                fprintf(stderr, "mali-compat: TRACE skipping draws of pipeline #%u\n", tp->id);
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_tlock);
+    de->next_CmdBindPipeline(cb, bp, pipe);
+}
+
+static int trace_skipping(VkCommandBuffer cb, int compute)
+{
+    pthread_mutex_lock(&g_tlock);
+    TCb *t = trace_cb(cb, 0);
+    int s = t && (compute ? t->skip_c : t->skip_g);
+    pthread_mutex_unlock(&g_tlock);
+    return s;
+}
+
+static VKAPI_ATTR void VKAPI_CALL trace_vkCmdDraw(VkCommandBuffer cb, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+    DeviceEntry *de = get_device_entry(cb);
+    if (de && !trace_skipping(cb, 0)) de->next_CmdDraw(cb, a, b, c, d);
+}
+static VKAPI_ATTR void VKAPI_CALL trace_vkCmdDrawIndexed(VkCommandBuffer cb, uint32_t a, uint32_t b, uint32_t c, int32_t d, uint32_t e)
+{
+    DeviceEntry *de = get_device_entry(cb);
+    if (de && !trace_skipping(cb, 0)) de->next_CmdDrawIndexed(cb, a, b, c, d, e);
+}
+static VKAPI_ATTR void VKAPI_CALL trace_vkCmdDrawIndirect(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, uint32_t n, uint32_t s)
+{
+    DeviceEntry *de = get_device_entry(cb);
+    if (de && !trace_skipping(cb, 0)) de->next_CmdDrawIndirect(cb, b, o, n, s);
+}
+static VKAPI_ATTR void VKAPI_CALL trace_vkCmdDrawIndexedIndirect(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, uint32_t n, uint32_t s)
+{
+    DeviceEntry *de = get_device_entry(cb);
+    if (de && !trace_skipping(cb, 0)) de->next_CmdDrawIndexedIndirect(cb, b, o, n, s);
+}
+static VKAPI_ATTR void VKAPI_CALL trace_vkCmdDrawIndirectCount(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, VkBuffer cbuf,
+                                                                VkDeviceSize co, uint32_t m, uint32_t s)
+{
+    DeviceEntry *de = get_device_entry(cb);
+    if (de && !trace_skipping(cb, 0)) de->next_CmdDrawIndirectCount(cb, b, o, cbuf, co, m, s);
+}
+static VKAPI_ATTR void VKAPI_CALL trace_vkCmdDrawIndexedIndirectCount(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, VkBuffer cbuf,
+                                                                       VkDeviceSize co, uint32_t m, uint32_t s)
+{
+    DeviceEntry *de = get_device_entry(cb);
+    if (de && !trace_skipping(cb, 0)) de->next_CmdDrawIndexedIndirectCount(cb, b, o, cbuf, co, m, s);
+}
+static VKAPI_ATTR void VKAPI_CALL trace_vkCmdDispatch(VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z)
+{
+    DeviceEntry *de = get_device_entry(cb);
+    if (de && !trace_skipping(cb, 1)) de->next_CmdDispatch(cb, x, y, z);
+}
+static VKAPI_ATTR void VKAPI_CALL trace_vkCmdDispatchIndirect(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o)
+{
+    DeviceEntry *de = get_device_entry(cb);
+    if (de && !trace_skipping(cb, 1)) de->next_CmdDispatchIndirect(cb, b, o);
+}
+
+static void trace_submit_cbs(VkQueue queue, uint32_t ncb, const VkCommandBuffer *cbs)
+{
+    if (!trace_enabled() || !ncb) return;
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    pthread_mutex_lock(&g_tlock);
+    TSubmit *s = &g_tring[g_tseq % TR_RING];
+    s->seq = ++g_tseq;
+    s->queue = queue;
+    s->t = ts.tv_sec + ts.tv_nsec / 1e9;
+    s->ncb = ncb; s->binds = 0; s->np = 0;
+    for (uint32_t i = 0; i < ncb; i++) {
+        TCb *t = trace_cb(cbs[i], 0);
+        if (!t) continue;
+        s->binds += t->n;
+        for (uint32_t j = 0; j < t->n && s->np < TR_MAXP; j++) {
+            int dup = 0;
+            for (uint32_t k = 0; k < s->np; k++) if (s->p[k] == t->p[j]) { dup = 1; break; }
+            if (!dup) s->p[s->np++] = t->p[j];
+        }
+    }
+    pthread_mutex_unlock(&g_tlock);
+}
+
+static void trace_submit1(VkQueue q, uint32_t n, const VkSubmitInfo *s)
+{
+    if (!trace_enabled()) return;
+    for (uint32_t i = 0; s && i < n; i++)
+        trace_submit_cbs(q, s[i].commandBufferCount, s[i].pCommandBuffers);
+}
+
+static void trace_submit2(VkQueue q, uint32_t n, const VkSubmitInfo2 *s)
+{
+    if (!trace_enabled()) return;
+    for (uint32_t i = 0; s && i < n; i++) {
+        VkCommandBuffer cbs[64];
+        uint32_t m = s[i].commandBufferInfoCount < 64 ? s[i].commandBufferInfoCount : 64;
+        for (uint32_t j = 0; j < m; j++) cbs[j] = s[i].pCommandBufferInfos[j].commandBuffer;
+        trace_submit_cbs(q, m, cbs);
+    }
+}
+
+static const char *trace_stage_name(uint32_t st)
+{
+    switch (st) {
+    case VK_SHADER_STAGE_VERTEX_BIT: return "vs";
+    case VK_SHADER_STAGE_FRAGMENT_BIT: return "fs";
+    case VK_SHADER_STAGE_COMPUTE_BIT: return "cs";
+    case VK_SHADER_STAGE_GEOMETRY_BIT: return "gs";
+    case VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT: return "tcs";
+    case VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT: return "tes";
+    default: return "?";
+    }
+}
+
+/* Called once from device_lost_hit(). No lock: the device is dead, other
+ * threads may be stuck holding nothing of ours; take it with trylock. */
+static void trace_dump(void)
+{
+    if (!trace_enabled()) return;
+    int locked = pthread_mutex_trylock(&g_tlock) == 0;
+    FILE *f = fopen("/tmp/mali-compat-trace.log", "w");
+    if (!f) { if (locked) pthread_mutex_unlock(&g_tlock); return; }
+    time_t now = time(NULL); struct tm tm; localtime_r(&now, &tm);
+    fprintf(f, "=== %02d:%02d:%02d DEVICE_LOST: last %d submits, most recent first ===\n",
+            tm.tm_hour, tm.tm_min, tm.tm_sec, TR_RING);
+    mkdir("/tmp/mali-trace-spv", 0755);
+    double tlast = g_tseq ? g_tring[(g_tseq - 1) % TR_RING].t : 0;
+    for (uint64_t k = 0; k < TR_RING && k < g_tseq; k++) {
+        TSubmit *s = &g_tring[(g_tseq - 1 - k) % TR_RING];
+        fprintf(f, "submit #%llu queue %p  t-%.3f s  cbs %u  binds %u  pipelines %u:\n",
+                (unsigned long long)s->seq, (void *)s->queue, tlast - s->t, s->ncb, s->binds, s->np);
+        for (uint32_t i = 0; i < s->np; i++) {
+            TPipe *tp = s->p[i] < g_tcap ? g_tbyid[s->p[i]] : NULL;
+            if (!tp) { fprintf(f, "   #0 (unknown pipeline)\n"); continue; }
+            fprintf(f, "   #%u %s", tp->id, tp->bp == VK_PIPELINE_BIND_POINT_COMPUTE ? "compute " : "graphics");
+            for (int j = 0; j < tp->n; j++) {
+                fprintf(f, " %s=%016llx", trace_stage_name(tp->st[j]), (unsigned long long)tp->h[j]);
+                if (k < 4) {   /* SPIR-V of the submits most likely in flight */
+                    char path[96];
+                    snprintf(path, sizeof(path), "/tmp/mali-trace-spv/%016llx.spv", (unsigned long long)tp->h[j]);
+                    if (access(path, F_OK) != 0) {
+                        SpvBlob *b = (SpvBlob *)u64map_get(&g_tspv, tp->h[j]);
+                        FILE *o = b ? fopen(path, "wb") : NULL;
+                        if (o) { fwrite(b->code, 1, b->size, o); fclose(o); }
+                    }
+                }
+            }
+            fprintf(f, "\n");
+        }
+    }
+    fflush(f);
+    fsync(fileno(f));
+    fclose(f);
+    if (locked) pthread_mutex_unlock(&g_tlock);
+    fprintf(stderr, "mali-compat: TRACE of in-flight pipelines written to /tmp/mali-compat-trace.log\n");
+}
+
+#define TR_PROC(fname, field, fn) \
+    if (strcmp(pName, fname) == 0) return de->field ? (PFN_vkVoidFunction)fn : NULL
+static PFN_vkVoidFunction trace_device_proc(DeviceEntry *de, const char *pName)
+{
+    if (!trace_enabled() || strncmp(pName, "vkCmd", 5) != 0)
+        return NULL;
+    TR_PROC("vkCmdBindPipeline", next_CmdBindPipeline, trace_vkCmdBindPipeline);
+    if (trace_skip_count() > 0) {
+        TR_PROC("vkCmdDraw", next_CmdDraw, trace_vkCmdDraw);
+        TR_PROC("vkCmdDrawIndexed", next_CmdDrawIndexed, trace_vkCmdDrawIndexed);
+        TR_PROC("vkCmdDrawIndirect", next_CmdDrawIndirect, trace_vkCmdDrawIndirect);
+        TR_PROC("vkCmdDrawIndexedIndirect", next_CmdDrawIndexedIndirect, trace_vkCmdDrawIndexedIndirect);
+        TR_PROC("vkCmdDrawIndirectCount", next_CmdDrawIndirectCount, trace_vkCmdDrawIndirectCount);
+        TR_PROC("vkCmdDrawIndirectCountKHR", next_CmdDrawIndirectCount, trace_vkCmdDrawIndirectCount);
+        TR_PROC("vkCmdDrawIndexedIndirectCount", next_CmdDrawIndexedIndirectCount, trace_vkCmdDrawIndexedIndirectCount);
+        TR_PROC("vkCmdDrawIndexedIndirectCountKHR", next_CmdDrawIndexedIndirectCount, trace_vkCmdDrawIndexedIndirectCount);
+        TR_PROC("vkCmdDispatch", next_CmdDispatch, trace_vkCmdDispatch);
+        TR_PROC("vkCmdDispatchIndirect", next_CmdDispatchIndirect, trace_vkCmdDispatchIndirect);
+    }
+    return NULL;
+}
+#undef TR_PROC

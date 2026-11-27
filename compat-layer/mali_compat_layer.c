@@ -395,6 +395,9 @@ typedef struct {
     uint64_t pcache_new;
     double pcache_last_save;
     struct DeferState *defer;   /* MALI_COMPAT_DEFER_DESTROY (defer.inc.c) */
+    PFN_vkCmdBindPipeline next_CmdBindPipeline;       /* MALI_COMPAT_TRACE (trace.inc.c) */
+    PFN_vkCmdDispatch next_CmdDispatch;
+    PFN_vkCmdDispatchIndirect next_CmdDispatchIndirect;
 } DeviceEntry;
 
 #define MAX_DEVICES 16
@@ -440,6 +443,9 @@ static uint32_t find_memory_type(const VkPhysicalDeviceMemoryProperties *props,
 
 static void device_lost_hit(DeviceEntry *de, const char *where);
 static int emu_bc_enabled(void);
+static void trace_cb_begin(VkCommandBuffer cb);
+static void trace_cb_free(VkCommandBuffer cb);
+static void trace_note_pipeline(VkPipeline pipe, int bp, uint32_t nst, const VkPipelineShaderStageCreateInfo *st);
 #include "defer.inc.c"
 #include "bc_emu.inc.c"
 static void crashlog_install(void);
@@ -1833,6 +1839,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateDevice(
                 (PFN_vkDestroyDescriptorSetLayout)next_gdpa(*pDevice, "vkDestroyDescriptorSetLayout");
             slot->next_AllocateDescriptorSets =
                 (PFN_vkAllocateDescriptorSets)next_gdpa(*pDevice, "vkAllocateDescriptorSets");
+            slot->next_CmdBindPipeline = (PFN_vkCmdBindPipeline)next_gdpa(*pDevice, "vkCmdBindPipeline");
+            slot->next_CmdDispatch = (PFN_vkCmdDispatch)next_gdpa(*pDevice, "vkCmdDispatch");
+            slot->next_CmdDispatchIndirect = (PFN_vkCmdDispatchIndirect)next_gdpa(*pDevice, "vkCmdDispatchIndirect");
             slot->next_GetDeviceFaultInfoEXT =
                 (PFN_vkGetDeviceFaultInfoEXT)next_gdpa(*pDevice, "vkGetDeviceFaultInfoEXT");
             slot->next_GetBufferDeviceAddress =
@@ -3066,6 +3075,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateComputePipelines(
         return VK_ERROR_INITIALIZATION_FAILED;
     VkResult r = de->next_CreateComputePipelines(device, pcache_use(de, cache), count, cis, alloc, pipes);
     pcache_after_create(de, count);
+    if (r == VK_SUCCESS)
+        for (uint32_t i = 0; i < count; i++)
+            trace_note_pipeline(pipes[i], VK_PIPELINE_BIND_POINT_COMPUTE, 1, &cis[i].stage);
     return r;
 }
 
@@ -3093,6 +3105,8 @@ static int clip_stage_code(const VkPipelineShaderStageCreateInfo *st, const uint
     pthread_mutex_unlock(&g_spv_lock);
     return b != NULL;
 }
+
+#include "trace.inc.c"
 
 static VkShaderModule clip_make_module(DeviceEntry *de, const uint32_t *w, size_t n)
 {
@@ -3248,6 +3262,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateGraphicsPipelines(
     VkResult r = compat_CreateGraphicsPipelines_inner(device, pcache_use(de, cache), count, use, alloc, pipes);
     clip_patch_free(de, &cp);
     pcache_after_create(de, count);
+    if (r == VK_SUCCESS)
+        for (uint32_t i = 0; i < count; i++)
+            trace_note_pipeline(pipes[i], VK_PIPELINE_BIND_POINT_GRAPHICS, cis[i].stageCount, cis[i].pStages);
     return r;
 }
 
@@ -3398,6 +3415,7 @@ static void device_lost_hit(DeviceEntry *de, const char *where)
     if (!de || __atomic_exchange_n(&de->device_lost_logged, 1, __ATOMIC_ACQ_REL))
         return;
     fault_report(de);
+    trace_dump();
     defer_on_device_lost(de);
     fprintf(stderr, "mali-compat: VK_ERROR_DEVICE_LOST in %s\n", where);
     fflush(stderr);
@@ -3482,6 +3500,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkQueueSubmit(
     if (!de || !de->next_QueueSubmit)
         return VK_ERROR_INITIALIZATION_FAILED;
     bc_process_submit(de, submitCount, pSubmits);
+    trace_submit1(queue, submitCount, pSubmits);
 
     int has_cbs = 0;
     if (pSubmits) {
@@ -3518,6 +3537,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkQueueSubmit2(
     if (!de || !de->next_QueueSubmit2)
         return VK_ERROR_INITIALIZATION_FAILED;
     bc_process_submit2(de, submitCount, pSubmits);
+    trace_submit2(queue, submitCount, pSubmits);
 
     int has_cbs = 0;
     if (pSubmits) {
@@ -3586,7 +3606,7 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL compat_GetDeviceProcAddr(
         return de->next_CreateGraphicsPipelines ? (PFN_vkVoidFunction)compat_vkCreateGraphicsPipelines : NULL;
     if (strcmp(pName, "vkCreateSwapchainKHR") == 0)
         return de->next_CreateSwapchainKHR ? (PFN_vkVoidFunction)compat_vkCreateSwapchainKHR : NULL;
-    if (strcmp(pName, "vkCreateComputePipelines") == 0 && getenv("MALI_COMPAT_PIPELINE_CACHE"))
+    if (strcmp(pName, "vkCreateComputePipelines") == 0 && (getenv("MALI_COMPAT_PIPELINE_CACHE") || trace_enabled()))
         return de->next_CreateComputePipelines ? (PFN_vkVoidFunction)compat_vkCreateComputePipelines : NULL;
     if (strcmp(pName, "vkCreateBufferView") == 0)
         return de->next_CreateBufferView ? (PFN_vkVoidFunction)compat_vkCreateBufferView : NULL;
@@ -3643,11 +3663,16 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL compat_GetDeviceProcAddr(
         if (strcmp(pName, "vkAllocateDescriptorSets") == 0)
             return de->next_AllocateDescriptorSets ? (PFN_vkVoidFunction)compat_vkAllocateDescriptorSets : NULL;
     }
-    if (crashlog_enabled() || emu_clip_enabled()) {
+    if (crashlog_enabled() || emu_clip_enabled() || trace_enabled()) {
         if (strcmp(pName, "vkCreateShaderModule") == 0)
             return de->next_CreateShaderModule ? (PFN_vkVoidFunction)compat_vkCreateShaderModule : NULL;
         if (strcmp(pName, "vkDestroyShaderModule") == 0)
             return de->next_DestroyShaderModule ? (PFN_vkVoidFunction)compat_vkDestroyShaderModule : NULL;
+    }
+    {
+        PFN_vkVoidFunction trf = trace_device_proc(de, pName);
+        if (trf)
+            return trf;
     }
     {
         PFN_vkVoidFunction dff = defer_device_proc(de, pName);
