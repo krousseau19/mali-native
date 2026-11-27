@@ -63,6 +63,7 @@ typedef struct DeferState {
     PFN_vkDestroySemaphore DestroySemaphore;
     PFN_vkDestroyFence DestroyFence;
     PFN_vkDestroyEvent DestroyEvent;
+    PFN_vkSignalSemaphore SignalSemaphore;
 
     pthread_mutex_t lock;
     pthread_cond_t cond;
@@ -275,11 +276,120 @@ static int df_queue_index(DeferState *s, VkQueue queue)
     return idx;
 }
 
+/* ---- hang diagnosis: highest value ever submitted/CPU-signalled per semaphore ----
+ * A vkWaitSemaphores that blocks > 5 s logs, for every semaphore it waits on, the
+ * wanted value, the current value and the highest signal value ever handed to the
+ * driver. max < wanted: nobody submitted the signal (app-side wait-before-signal);
+ * max >= wanted but current < wanted: the driver/GPU lost or never ran it. */
+#define SIGT_N 16384
+static struct { uint64_t sem, maxv; } g_sigt[SIGT_N];
+static pthread_mutex_t g_sigt_lock = PTHREAD_MUTEX_INITIALIZER;
+static void sigt_note(uint64_t sem, uint64_t v)
+{
+    if (!sem) return;
+    uint32_t h = (uint32_t)((sem * 0x9E3779B97F4A7C15ull) >> 50) & (SIGT_N - 1);
+    pthread_mutex_lock(&g_sigt_lock);
+    for (uint32_t k = 0; k < 64; k++, h = (h + 1) & (SIGT_N - 1)) {
+        if (g_sigt[h].sem == sem || g_sigt[h].sem == 0) {
+            g_sigt[h].sem = sem;
+            if (v > g_sigt[h].maxv) g_sigt[h].maxv = v;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_sigt_lock);
+}
+static int sigt_get(uint64_t sem, uint64_t *v)
+{
+    uint32_t h = (uint32_t)((sem * 0x9E3779B97F4A7C15ull) >> 50) & (SIGT_N - 1);
+    int found = 0;
+    pthread_mutex_lock(&g_sigt_lock);
+    for (uint32_t k = 0; k < 64; k++, h = (h + 1) & (SIGT_N - 1)) {
+        if (g_sigt[h].sem == sem) { *v = g_sigt[h].maxv; found = 1; break; }
+        if (g_sigt[h].sem == 0) break;
+    }
+    pthread_mutex_unlock(&g_sigt_lock);
+    return found;
+}
+static void sigt_note_submit2(uint32_t n, const VkSubmitInfo2 *subs)
+{
+    for (uint32_t i = 0; subs && i < n; i++)
+        for (uint32_t j = 0; j < subs[i].signalSemaphoreInfoCount; j++)
+            sigt_note((uint64_t)subs[i].pSignalSemaphoreInfos[j].semaphore, subs[i].pSignalSemaphoreInfos[j].value);
+}
+static void sigt_note_submit1(uint32_t n, const VkSubmitInfo *subs)
+{
+    for (uint32_t i = 0; subs && i < n; i++) {
+        const VkTimelineSemaphoreSubmitInfo *t = NULL;
+        for (const VkBaseInStructure *c = (const VkBaseInStructure *)subs[i].pNext; c; c = c->pNext)
+            if (c->sType == VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO)
+                t = (const VkTimelineSemaphoreSubmitInfo *)c;
+        for (uint32_t j = 0; j < subs[i].signalSemaphoreCount; j++)
+            sigt_note((uint64_t)subs[i].pSignalSemaphores[j],
+                      (t && j < t->signalSemaphoreValueCount && t->pSignalSemaphoreValues) ? t->pSignalSemaphoreValues[j] : 1);
+    }
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL defer_vkSignalSemaphore(VkDevice device, const VkSemaphoreSignalInfo *si)
+{
+    DeviceEntry *de = get_device_entry(device);
+    if (!de || !de->defer) return VK_ERROR_INITIALIZATION_FAILED;
+    if (si) sigt_note((uint64_t)si->semaphore, si->value);
+    return de->defer->SignalSemaphore(device, si);
+}
+
+/* Chunked vkWaitSemaphores that reports waits stuck for more than 5 s. */
+static VkResult defer_wait_semaphores(DeviceEntry *de, VkDevice device, const VkSemaphoreWaitInfo *wi,
+                                      uint64_t timeout, PFN_vkWaitSemaphores next)
+{
+    DeferState *s = de->defer;
+    const uint64_t CH = 5000000000ull;
+    if (!s || !wi || timeout <= CH)
+        return next(device, wi, timeout);
+    uint64_t left = timeout;
+    double t0 = df_now(), last = 0;
+    for (;;) {
+        uint64_t step = left < CH ? left : CH;
+        VkResult r = next(device, wi, step);
+        if (r != VK_TIMEOUT || left <= CH)
+            return r;
+        if (timeout != UINT64_MAX) left -= step;
+        double now = df_now();
+        if (now - last >= 30.0 || last == 0) {
+            last = now;
+            time_t tt = time(NULL); struct tm tm; localtime_r(&tt, &tm);
+            fprintf(stderr, "mali-compat: HANG %02d:%02d:%02d vkWaitSemaphores blocked %.0f s (%s of %u):\n",
+                    tm.tm_hour, tm.tm_min, tm.tm_sec, now - t0,
+                    (wi->flags & VK_SEMAPHORE_WAIT_ANY_BIT) ? "any" : "all", wi->semaphoreCount);
+            for (uint32_t i = 0; i < wi->semaphoreCount && i < 16; i++) {
+                uint64_t cur = 0, mx = 0;
+                VkResult cr = s->GetSemaphoreCounterValue(device, wi->pSemaphores[i], &cur);
+                int known = sigt_get((uint64_t)wi->pSemaphores[i], &mx);
+                fprintf(stderr, "mali-compat:   sem %p want %llu cur %llu%s max-signal-submitted %s%llu -> %s\n",
+                        (void *)wi->pSemaphores[i], (unsigned long long)wi->pValues[i], (unsigned long long)cur,
+                        cr ? " (query failed)" : "", known ? "" : "none/", (unsigned long long)mx,
+                        cur >= wi->pValues[i] ? "already reached (driver missed wakeup?)"
+                        : (known && mx >= wi->pValues[i]) ? "SUBMITTED BUT NOT SIGNALLED (driver/GPU)"
+                        : "never submitted (app waits before signal)");
+            }
+            pthread_mutex_lock(&s->lock);
+            for (int i = 0; i < s->nq; i++) {
+                uint64_t c = 0;
+                s->GetSemaphoreCounterValue(device, s->q[i].sem, &c);
+                fprintf(stderr, "mali-compat:   layer queue %d (%p): submitted %llu completed %llu\n", i,
+                        (void *)s->q[i].queue, (unsigned long long)s->q[i].submitted, (unsigned long long)c);
+            }
+            fprintf(stderr, "mali-compat:   deferred objects pending: %u\n", s->pending);
+            pthread_mutex_unlock(&s->lock);
+        }
+    }
+}
+
 /* vkQueueSubmit2 with the layer timeline signal appended to the last batch. */
 static VkResult defer_submit2(DeviceEntry *de, VkQueue queue, uint32_t n, const VkSubmitInfo2 *subs,
                               VkFence fence, PFN_vkQueueSubmit2 next)
 {
     DeferState *s = de->defer;
+    if (s) sigt_note_submit2(n, subs);
     int qi = (s && n && subs) ? df_queue_index(s, queue) : -1;
     if (qi < 0)
         return next(queue, n, subs, fence);
@@ -316,6 +426,7 @@ static VkResult defer_submit1(DeviceEntry *de, VkQueue queue, uint32_t n, const 
                               VkFence fence, PFN_vkQueueSubmit next)
 {
     DeferState *s = de->defer;
+    if (s) sigt_note_submit1(n, subs);
     int qi = (s && n && subs) ? df_queue_index(s, queue) : -1;
     if (qi < 0)
         return next(queue, n, subs, fence);
@@ -360,11 +471,13 @@ static void defer_init_device(DeviceEntry *de, PFN_vkGetDeviceProcAddr gdpa, VkD
     DFP(DestroySemaphore, "vkDestroySemaphore");
     DFP(DestroyFence, "vkDestroyFence");
     DFP(DestroyEvent, "vkDestroyEvent");
+    DFP(SignalSemaphore, "vkSignalSemaphore");
+    if (!s->SignalSemaphore) DFP(SignalSemaphore, "vkSignalSemaphoreKHR");
 #undef DFP
     if (!s->CreateSemaphore || !s->GetSemaphoreCounterValue || !s->DeviceWaitIdle || !s->FreeMemory ||
         !s->DestroyBuffer || !s->DestroyImage || !s->DestroyBufferView || !s->DestroyImageView ||
         !s->DestroySampler || !s->DestroyPipeline || !s->DestroyDescriptorPool || !s->DestroyQueryPool ||
-        !s->DestroySemaphore || !s->DestroyFence || !s->DestroyEvent) {
+        !s->DestroySemaphore || !s->DestroyFence || !s->DestroyEvent || !s->SignalSemaphore) {
         fprintf(stderr, "mali-compat: deferred destroy DISABLED (missing entry points)\n");
         free(s);
         return;
@@ -483,6 +596,8 @@ static PFN_vkVoidFunction defer_device_proc(DeviceEntry *de, const char *pName)
     DF_PROC("vkDestroySemaphore", defer_vkDestroySemaphore);
     DF_PROC("vkDestroyFence", defer_vkDestroyFence);
     DF_PROC("vkDestroyEvent", defer_vkDestroyEvent);
+    DF_PROC("vkSignalSemaphore", defer_vkSignalSemaphore);
+    DF_PROC("vkSignalSemaphoreKHR", defer_vkSignalSemaphore);
     return NULL;
 }
 #undef DF_PROC

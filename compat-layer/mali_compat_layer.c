@@ -3436,7 +3436,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkWaitSemaphores(VkDevice device, c
     DeviceEntry *de = get_device_entry(device);
     if (!de || !de->next_WaitSemaphores)
         return VK_ERROR_INITIALIZATION_FAILED;
-    VkResult r = de->next_WaitSemaphores(device, wi, timeout);
+    VkResult r = defer_wait_semaphores(de, device, wi, timeout, de->next_WaitSemaphores);
     if (r == VK_ERROR_DEVICE_LOST)
         device_lost_hit(de, "vkWaitSemaphores");
     return r;
