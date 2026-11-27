@@ -68,7 +68,7 @@ Mali has no BCn (`textureCompressionBC = false`), which DXVK and DX12 games requ
 ### Stability and memory (opt-in, enabled by `mali-vkd3d`)
 | Variable | Problem | Fix |
 |---|---|---|
-| `MALI_COMPAT_HEAP_SIZE_MB=N` | libmali reports all RAM (15 GiB) as DEVICE_LOCAL and has no memory budget: games keep too many textures, RAM runs out, GPU OoM | caps the reported heap (and budget) |
+| `MALI_COMPAT_HEAP_SIZE_MB=N` | libmali reports all RAM as DEVICE_LOCAL and has no memory budget: games keep too many textures, RAM runs out, GPU OoM | caps the reported heap (and budget) |
 | `MALI_COMPAT_MEM_PAD_KB=N` | small GPU over-reads past the end of a buffer fault on Mali (each VkDeviceMemory mapped separately) | hidden tail padding on each allocation (not dedicated/imported/exported) |
 | `MALI_COMPAT_CLAMP_NOATT=1` | vkd3d-proton gives attachment-less render passes 65536x65536 x256 layers; libmali's tiler fails (DEVICE_LOST) | area clamped to the largest viewport seen (power of 2, 512..16384), layers so that area x layers <= 2^30 |
 | `MALI_COMPAT_INIT_DESCRIPTORS=1` | a never-written storage buffer descriptor reads GPU VA 0 on Mali (fault); zero descriptors are harmless on AMD/NVIDIA | new descriptor sets are pre-filled with the dummy resources (200k descriptors ~1 ms) |

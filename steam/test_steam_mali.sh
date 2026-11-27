@@ -34,7 +34,9 @@ if [ "${MALI_STEAM_DRI3:-0}" = 1 ]; then
             VK_DRIVER_FILES=/usr/local/lib/mali-native/mali_icd.json
             VK_ICD_FILENAMES=/usr/local/lib/mali-native/mali_icd.json
             VK_ADD_IMPLICIT_LAYER_PATH=/usr/local/lib/mali-native/layers)
-  XWL_ARGS=(--glamor --force-drm-device=/dev/dri/renderD128)
+  # DRM render node for glamor/GBM: first one unless MALI_DRM_RENDER_NODE is set
+  DRM_NODE="${MALI_DRM_RENDER_NODE:-$(ls /dev/dri/renderD* 2>/dev/null | head -n 1)}"
+  XWL_ARGS=(--glamor --force-drm-device="${DRM_NODE:-/dev/dri/renderD128}")
   echo "test_steam_mali: Xwayland glamor on Zink/libmali (DRI3 zero-copy, experimental)" >&2
 fi
 

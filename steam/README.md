@@ -9,6 +9,7 @@ if it is missing). `tools/install.sh steam` then installs:
 | `mali-vkd3d` (+ `mali-dxvk` symlink) | `/usr/local/bin/` | DX12 (vkd3d-proton) / DX9-11 (DXVK) wrapper |
 | `mali-proton` | `/usr/local/bin/` | DX9-11 / OpenGL wrapper through WineD3D + Zink |
 | `mali-game-guard.sh` | `/usr/local/lib/mali-native/` | memory watchdog + kernel settings, sourced by the wrappers |
+| `mali-mem-profile.sh` | `/usr/local/lib/mali-native/` | memory defaults chosen from the machine's RAM (4/8/16 GB) |
 | `make-sommelier-gaming.py` | -> `/usr/local/bin/sommelier-gaming` | patched copy of Chard's sommelier (mouse capture) |
 
 Used from Chard as is: `/usr/local/bin/sommelier` (built from [shadowed1/chardonnay](https://github.com/shadowed1/chardonnay))
@@ -56,8 +57,8 @@ Variables go before the wrapper: `MALI_COMPAT_HEAP_SIZE_MB=3072 mali-vkd3d %comm
 - `VKD3D_FEATURE_LEVEL=12_0` (vkd3d-proton caps Mali at 11_0).
 - Enables in the compat layer: `FAKE_TEXEL_ALIGN`, `FAKE_ROBUSTNESS2`, `FAKE_CLIPCULL`,
   `EMULATE_CLIP`, `EMULATE_BC` + `BC_TRANSCODE`, `CLAMP_NOATT`, `INIT_DESCRIPTORS`,
-  `FAULT_REPORT`, `EXIT_ON_DEVICE_LOST`, `CRASHLOG`, `HEAP_SIZE_MB=4096` (+ DXVK
-  `dxgi.maxDeviceMemory`), `MEM_PAD_KB=256`, `MAX_INFLIGHT=3`, pipeline cache
+  `FAULT_REPORT`, `EXIT_ON_DEVICE_LOST`, `CRASHLOG`, `HEAP_SIZE_MB` from the memory profile
+  (+ DXVK `dxgi.maxDeviceMemory`), `MEM_PAD_KB=256`, `MAX_INFLIGHT=3`, pipeline cache
   `~/.cache/mali-compat/pipelines-<AppID>.bin` (`MALI_COMPAT_PIPELINE_CACHE=0` disables).
   `MALI_COMPAT_ZINK_SAFE=0` (vkd3d-proton needs dynamic rendering / maintenance6).
   See `../compat-layer/README.md`; each one can be overridden in the launch options.
@@ -82,11 +83,25 @@ the whole Chromebook down.
 | Variable (launch options) | Default (`mali-vkd3d` / `mali-proton`) | Effect |
 |---|---|---|
 | `MALI_VKD3D_WATERMARK` | 200 / untouched | `vm.watermark_scale_factor` during the game (0 = don't touch) |
-| `MALI_VKD3D_MIN_FREE_KB` | 262144 / untouched | `vm.min_free_kbytes` during the game (0 = don't touch) |
+| `MALI_VKD3D_MIN_FREE_KB` | profile / untouched | `vm.min_free_kbytes` during the game (0 = don't touch) |
 | `MALI_VKD3D_PSI_FULL` | 40 | kill the game when `/proc/pressure/memory` "full avg10" >= N % (0 = off)... |
 | `MALI_VKD3D_PSI_SECS` | 5 | ... for N consecutive seconds |
-| `MALI_VKD3D_MINFREE_MB` | 1200 / 0 | kill below this MemAvailable (compensated for the raised reserve) |
+| `MALI_VKD3D_MINFREE_MB` | profile / 0 | kill below this MemAvailable (compensated for the raised reserve) |
 | `MALI_VKD3D_HARDFLOOR_MB` | 0 | kill below this raw MemAvailable (0 = off) |
+
+**Memory profile** (`mali-mem-profile.sh`), chosen from the total RAM; any value set in the
+launch options wins:
+
+| Profile | RAM (MemTotal) | `MALI_COMPAT_HEAP_SIZE_MB` | `MALI_VKD3D_MINFREE_MB` | `MALI_VKD3D_MIN_FREE_KB` |
+|---|---|---|---|---|
+| large | >= 11 GiB (16 GB models) | 4096 | 1200 | 262144 |
+| medium | >= 5 GiB (8 GB, 6 GB) | 2048 | 800 | 131072 |
+| small | < 5 GiB (4 GB) | 1024 | 500 | 65536 |
+
+"large" holds the values tuned on the 16 GB reference machine; medium/small are scaled down
+and not yet tested on real hardware. `MALI_MEM_PROFILE=small|medium|large` forces one. The
+chosen profile is logged in `<log>.wmark`. PSI and the watermark factor (a fraction of RAM)
+are the same for all.
 
 Kernel settings are changed with `sudo -n` and restored when the game exits. The originals are
 saved in `/tmp/mali-vkd3d.sysctl-orig` first; if a previous run was killed before restoring

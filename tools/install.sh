@@ -59,10 +59,11 @@ for c in $COMPS; do
             inst 755 gl/mali-gl /usr/local/bin/ ;;
         steam)
             for f in steam/mali-*; do
-                case "$f" in steam/mali-game-guard.sh) continue ;; esac
+                case "$f" in steam/mali-game-guard.sh|steam/mali-mem-profile.sh) continue ;; esac
                 [ -L "$f" ] || inst 755 "$f" /usr/local/bin/
             done
             inst 644 steam/mali-game-guard.sh $I/
+            inst 644 steam/mali-mem-profile.sh $I/
             sudo -n ln -sfn /usr/local/bin/mali-vkd3d /usr/local/bin/mali-dxvk
             # sommelier-gaming = Chard's sommelier with one patched branch (mouse capture)
             if python3 -I steam/make-sommelier-gaming.py /usr/local/bin/sommelier steam/build/sommelier-gaming; then

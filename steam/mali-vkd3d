@@ -75,9 +75,12 @@ export VKD3D_DEBUG="${VKD3D_DEBUG:-warn}"
 export VKD3D_LOG_FILE="${VKD3D_LOG_FILE:-/tmp/vkd3d-$SteamGameId.log}"
 export DXVK_LOG_PATH="${DXVK_LOG_PATH:-/tmp}"
 
-# libmali advertises all system RAM (15 GiB) as VRAM and has no memory_budget:
+# Memory defaults chosen from the machine's RAM (large = 16 GB values, medium 8 GB, small 4 GB).
+PROFILE_LIB="${MALI_PROFILE_LIB:-/usr/local/lib/mali-native/mali-mem-profile.sh}"
+[ -r "$PROFILE_LIB" ] && . "$PROFILE_LIB"
+# libmali advertises all system RAM as VRAM and has no memory_budget:
 # games then keep far too many (x4..x8 inflated, BC-emulated) textures resident.
-export MALI_COMPAT_HEAP_SIZE_MB="${MALI_COMPAT_HEAP_SIZE_MB:-4096}"
+export MALI_COMPAT_HEAP_SIZE_MB="${MALI_COMPAT_HEAP_SIZE_MB:-${MALI_PROFILE_HEAP_MB:-4096}}"
 # Hidden tail padding per VkDeviceMemory: small GPU over-reads past a buffer end
 # fault on Mali (separately mapped allocations) instead of reading neighbour VRAM.
 export MALI_COMPAT_MEM_PAD_KB="${MALI_COMPAT_MEM_PAD_KB:-256}"

@@ -79,7 +79,7 @@ if [ $DRI3 = 1 ]; then
     ( unset GALLIUM_DRIVER VTEST_SOCKET_NAME LIBGL_ALWAYS_SOFTWARE VN_DEBUG
       exec env MESA_LOADER_DRIVER_OVERRIDE=zink ZINK_DEBUG=quiet MALI_DMABUF_EXPORT=1 \
         VK_DRIVER_FILES=$ICD VK_ICD_FILENAMES=$ICD VK_ADD_IMPLICIT_LAYER_PATH=$L \
-        sommelier -X --glamor --force-drm-device=/dev/dri/renderD128 --display=/run/chrome/wayland-0 \
+        sommelier -X --glamor --force-drm-device="${MALI_DRM_RENDER_NODE:-$(ls /dev/dri/renderD* | head -n 1)}" --display=/run/chrome/wayland-0 \
         --noop-driver --enable-linux-dmabuf --xwayland-path=/usr/bin/Xwayland -- sleep 300 ) > "$LOG/xwayland-dri3.txt" 2>&1 &
     XPID=$!
     D=""; for i in $(seq 1 50); do sleep 0.2; n=$(comm -13 <(echo "$before") <(ls /tmp/.X11-unix) | head -1); [ -n "$n" ] && { D=":${n#X}"; break; }; done
@@ -93,12 +93,18 @@ if [ $DRI3 = 1 ]; then
 fi
 # ---- memory watchdog (fake game + fake PSI file; repository wrappers/library) ----
 printf 'some avg10=90.00 avg60=50 avg300=10 total=1\nfull avg10=80.00 avg60=40 avg300=5 total=1\n' > "$W/psi-high"
-GUARD="env MALI_GUARD_LIB=$REPO/steam/mali-game-guard.sh"
+GUARD="env MALI_GUARD_LIB=$REPO/steam/mali-game-guard.sh MALI_PROFILE_LIB=$REPO/steam/mali-mem-profile.sh"
 [ $INSTALLED = 1 ] && GUARD="env"
 WRAP() { [ $INSTALLED = 1 ] && echo "/usr/local/bin/$1" || echo "$REPO/steam/$1"; }
 check guard-vkd3d-psi-kill 'WATCHDOG: memory pressure PSI' sh -c "SteamGameId=t1 MALI_VKD3D_LOG=$W/g1.log MALI_VKD3D_PSI_FILE=$W/psi-high $GUARD sh $(WRAP mali-vkd3d) sh -c 'sleep 15 & wait'; sleep 2; cat $W/g1.log.wmark"
 check guard-vkd3d-restore  'restored to 10$|restored to [0-9]+$' sh -c "SteamGameId=t2 MALI_VKD3D_LOG=$W/g2.log $GUARD sh $(WRAP mali-vkd3d) sh -c 'sleep 3 & wait'; sleep 3; cat $W/g2.log.wmark"
 check guard-proton-psi-nosysctl '^SYSCTL-UNCHANGED.*WATCHDOG' sh -c "a=\$(cat /proc/sys/vm/min_free_kbytes); SteamGameId=t3 MALI_PROTON_LOG=$W/g3.log MALI_VKD3D_PSI_FILE=$W/psi-high $GUARD sh $(WRAP mali-proton) sh -c 'cat /proc/sys/vm/min_free_kbytes > $W/g3.during; sleep 15 & wait'; sleep 2; [ \"\$(cat $W/g3.during)\" = \"\$a\" ] && printf 'SYSCTL-UNCHANGED '; cat $W/g3.log.wmark | tr '\\n' ' '"
+# memory profiles: simulated RAM sizes; 16 GB must keep the reference values
+for p in "15372 large 4096 1200" "7680 medium 2048 800" "3800 small 1024 500"; do
+    set -- $p
+    check "mem-profile-$2" "HEAP=$3 DXVK=dxgi.maxDeviceMemory = $3 .*profile $2 \\(heap $3 MiB, watchdog floor $4 MiB" \
+        sh -c "SteamGameId=p$1 MALI_MEM_TOTAL_MB=$1 MALI_VKD3D_LOG=$W/p$1.log MALI_VKD3D_WATERMARK=0 MALI_VKD3D_MIN_FREE_KB=0 $GUARD sh $(WRAP mali-vkd3d) sh -c 'printf \"HEAP=\$MALI_COMPAT_HEAP_SIZE_MB DXVK=\$DXVK_CONFIG \"; sleep 2 & wait'; sleep 1; cat $W/p$1.log.wmark"
+done
 if [ $FAULTS = 1 ]; then
 check fault-exit-on-device-lost 'EXIT_ON_DEVICE_LOST -> killing process' \
       $VK MALI_COMPAT_FAULT_REPORT=1 MALI_COMPAT_CLAMP_NOATT=0 MALI_COMPAT_EXIT_ON_DEVICE_LOST=1 NOATT_KEEP_SECONDS=15 ./noatt_test 65536 65536 256

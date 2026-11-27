@@ -5,13 +5,18 @@
 #               MALI_GUARD_MINFREE_DEFAULT (MemAvailable kill threshold default, 0 = off).
 # User knobs (launch options): MALI_VKD3D_WATERMARK, _MIN_FREE_KB, _MINFREE_MB,
 #   _HARDFLOOR_MB, _PSI_FULL, _PSI_SECS, _PSI_FILE (see steam/README.md).
+# Defaults of _MIN_FREE_KB and _MINFREE_MB come from mali-mem-profile.sh (machine RAM).
+if [ -z "${MALI_PROFILE_HEAP_MB:-}" ]; then
+    PROFILE_LIB="${MALI_PROFILE_LIB:-/usr/local/lib/mali-native/mali-mem-profile.sh}"
+    [ -r "$PROFILE_LIB" ] && . "$PROFILE_LIB"
+fi
 # Kernel free-memory cushion while the game runs. Mali kbase allocates GPU memory
 # without direct reclaim: with the default watermark_scale_factor=10 (~100 MB free
 # kept) big GPU allocation bursts fail ("couldn't handle the OoM event" / GPU page
 # fault) although zram swap is mostly free. 500 = kswapd keeps ~0.8-1.5 GB free by
 # swapping idle pages early. Restored when the game exits. 0 = don't touch.
 WMARK="${MALI_VKD3D_WATERMARK:-200}"
-MINFREEK="${MALI_VKD3D_MIN_FREE_KB:-262144}"   # vm.min_free_kbytes during the game (0 = don't touch)
+MINFREEK="${MALI_VKD3D_MIN_FREE_KB:-${MALI_PROFILE_MIN_FREE_KB:-262144}}"   # vm.min_free_kbytes during the game (0 = don't touch)
 # MALI_GUARD_SYSCTL=0 (set by mali-proton): never touch the kernel settings
 if [ "${MALI_GUARD_SYSCTL:-1}" = "0" ]; then WMARK=0; MINFREEK=0; fi
 OLD_WMARK=""
@@ -68,8 +73,9 @@ RESERVE_SHIFT=$(( ${AVAIL_BEFORE:-0} - ${AVAIL_AFTER:-0} ))
 # Memory watchdog: kill the game BEFORE ChromeOS runs out of RAM and kills the
 # Terminal / crosh session. Set MALI_VKD3D_MINFREE_MB=0 to disable.
 # This subshell also restores the kernel watermark when the game is gone.
-MINFREE="${MALI_VKD3D_MINFREE_MB:-${MALI_GUARD_MINFREE_DEFAULT:-1200}}"
+MINFREE="${MALI_VKD3D_MINFREE_MB:-${MALI_GUARD_MINFREE_DEFAULT:-${MALI_PROFILE_MINFREE_MB:-1200}}}"
 case "$MINFREE" in ''|*[!0-9]*) MINFREE=0 ;; esac
+echo "mali-vkd3d: RAM ${MALI_MEM_TOTAL_MB:-?} MiB -> memory profile ${MALI_MEM_PROFILE:-none} (heap ${MALI_COMPAT_HEAP_SIZE_MB:-uncapped} MiB, watchdog floor ${MINFREE} MiB, min_free_kbytes ${MINFREEK})" >> "$LOGFILE.wmark"
 # Hard floor on the RAW MemAvailable: the reserve compensation above can exceed
 # MINFREE (1.4 GB with watermark 200), which alone would never fire. Below this
 # the system is near exhaustion whatever the watermarks (2026-11-25: whole

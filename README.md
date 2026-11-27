@@ -173,7 +173,8 @@ Set them before the command or in the Steam launch options (`VAR=value mali-vkd3
 | `WSI_NO_WAYLAND_BYPASS=1` | X11 apps present into their Xwayland window (default in game wrappers: the bypass window gets no input) |
 | `MALI_FORCE_FIFO=1` | force vsync (FIFO present mode) |
 | `MALI_COMPAT_EXIT_ON_DEVICE_LOST=1` | kill the process 3 s after a GPU fault (default in game wrappers) |
-| `MALI_COMPAT_HEAP_SIZE_MB=N` | VRAM size reported to games (4096 in `mali-vkd3d`) |
+| `MALI_COMPAT_HEAP_SIZE_MB=N` | VRAM size reported to games (`mali-vkd3d`: 4096 / 2048 / 1024 on 16 / 8 / 4 GB machines) |
+| `MALI_MEM_PROFILE=small\|medium\|large` | force the memory profile (default: from the RAM size, see `steam/README.md`) |
 | `MALI_COMPAT_BC_TRANSCODE=0` | BC textures decompressed instead of transcoded to ETC2 (more memory) |
 | `MALI_VKD3D_PSI_FULL=0` | disable the memory-pressure watchdog |
 | `MALI_STEAM_DRI3=1 ~/test_steam_mali.sh` | experimental DRI3 zero-copy for X11 games (`dmabuf-export/README.md`) |
@@ -190,7 +191,8 @@ Full lists: `compat-layer/README.md` (layer), `wsi/README.md` (WSI), `steam/READ
   `vkQueueSubmit`. Lines `mali-compat: BC STALL ...` in the game log list blocks > 30 ms.
 - **DRI3 zero-copy** (`MALI_STEAM_DRI3=1`) shows frame rollbacks in some games; off by default.
 - libmali reports all system RAM as VRAM and has no memory budget: keep texture quality
-  modest; the wrappers cap the reported heap and watch memory pressure.
+  modest; the wrappers cap the reported heap and watch memory pressure. Memory defaults
+  scale with the RAM size; only the 16 GB values are tested on real hardware.
 
 ## Changing a component
 
