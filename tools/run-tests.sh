@@ -38,6 +38,7 @@ CC="gcc -O1 -I$VKH/include -I$REPO/compat-layer"
   $CC -o "$B/bc_test" "$T/bc/bc_test.c" -lvulkan -lm
   $CC -o "$B/clip_gpu_test" "$T/clip/clip_gpu_test.c" -lvulkan -lm
   $CC -o "$B/desc_test" "$T/desc/desc_test.c" -lvulkan -lm
+  $CC -o "$B/uaf_test" "$T/defer/uaf_test.c" -lvulkan
   $CC -o "$B/noatt_test" "$T/noatt/noatt_test.c" -lvulkan -lm
   $CC -o "$B/cached_readback_test" "$REPO/wsi/tests/cached_readback_test.c" -lvulkan
   cd "$B"
@@ -45,6 +46,7 @@ CC="gcc -O1 -I$VKH/include -I$REPO/compat-layer"
   spirv-as "$T/clip/fs_read.spvasm" -o fs_read.frag.spv
   glslc "$T/clip/fs_red.frag" -o fs_red.frag.spv
   glslc "$T/desc/read.comp" -o read.comp.spv
+  glslc "$T/defer/long.comp" -o long.comp.spv
   glslc "$T/noatt/tri.vert" -o tri.vert.spv
   glslc "$T/noatt/uav.frag" -o uav.frag.spv
 ) > "$LOG/build.txt" 2>&1 || { echo "FAILED to build the tests (see $LOG/build.txt)"; exit 2; }
@@ -72,6 +74,9 @@ check clip-$m         "\[$m\] 0/4096 pixels wrong"              $VK MALI_COMPAT_
 done
 check desc-storage    'read without fault'                           $VK MALI_COMPAT_INIT_DESCRIPTORS=1 ./desc_test 0
 check desc-texture    'read without fault'                           $VK MALI_COMPAT_INIT_DESCRIPTORS=1 ./desc_test 1
+for m in mem dpool; do
+check defer-$m        "RESULT: OK \\(no fault\\) mode $m acc=3000$"   $VK MALI_COMPAT_DEFER_DESTROY=1 MALI_COMPAT_EMULATE_BC=1 ./uaf_test $m
+done
 check noatt-4096x256  '4096000 fragments \(expected 4096000\)'   $VK ./noatt_test 4096 4096 256
 # ---- DRI3 zero-copy (--with-dri3): test Xwayland, glamor on Zink/libmali + dmabuf-export ----
 if [ $DRI3 = 1 ]; then

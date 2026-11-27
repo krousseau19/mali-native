@@ -1,0 +1,488 @@
+/* ---- MALI_COMPAT_DEFER_DESTROY=1: deferred destruction of GPU-visible objects ----
+ *
+ * On Windows (WDDM VidMm) and on Linux amdgpu/nouveau/i915, freeing memory that
+ * in-flight GPU work still uses is harmless in practice: the kernel keeps the
+ * pages alive until the job fences signal. D3D12 games and vkd3d-proton
+ * routinely rely on that (resource released a frame "too early").
+ *
+ * Mali CSF submits command streams from user space: kbase has no idea what the
+ * GPU still references, so vkFreeMemory / vkDestroyPipeline / ... unmap at once.
+ * The VA range is then reused by the next allocation (e.g. textures streamed in
+ * while a new area loads) and the GPU reads texture data as descriptors or CS
+ * instructions: ADC TRANSLATION_FAULT at small garbage VAs + INSTR_INVALID_ENC /
+ * DATA_INVALID_FAULT on sibling CS queues, or CSF firmware PERMISSION_FAULT when
+ * it signals a sync object whose memory went away.
+ *
+ * This module gives every queue a layer-owned timeline semaphore that is
+ * signalled by every application submit. A destroy/free call records the last
+ * submitted value of every queue; the real destroy runs (reaper thread) once
+ * the GPU has reached all of them. If nothing is in flight it runs at once.
+ * The number of objects that WERE still in flight at destroy time is logged:
+ * that is the evidence for the bug, and each one is a fault this avoided.
+ */
+
+enum {
+    DF_MEMORY, DF_BUFFER, DF_IMAGE, DF_BUFFER_VIEW, DF_IMAGE_VIEW, DF_SAMPLER,
+    DF_PIPELINE, DF_DESCRIPTOR_POOL, DF_QUERY_POOL, DF_SEMAPHORE, DF_FENCE, DF_EVENT,
+    DF_NTYPES
+};
+static const char *const df_names[DF_NTYPES] = {
+    "mem", "buf", "img", "bview", "iview", "sampler", "pipe", "dpool", "qpool", "sem", "fence", "event"
+};
+
+#define DF_MAX_QUEUES 16
+
+typedef struct DeferEntry {
+    struct DeferEntry *next;
+    int type;
+    uint64_t handle;
+    uint64_t target[DF_MAX_QUEUES];
+    struct timespec t0;
+} DeferEntry;
+
+typedef struct {
+    VkQueue queue;
+    VkSemaphore sem;
+    uint64_t submitted;     /* last value attached to a successful submit */
+} DeferQueue;
+
+typedef struct DeferState {
+    VkDevice device;
+    PFN_vkCreateSemaphore CreateSemaphore;
+    PFN_vkGetSemaphoreCounterValue GetSemaphoreCounterValue;
+    PFN_vkDeviceWaitIdle DeviceWaitIdle;
+    PFN_vkFreeMemory FreeMemory;
+    PFN_vkDestroyBuffer DestroyBuffer;
+    PFN_vkDestroyImage DestroyImage;
+    PFN_vkDestroyBufferView DestroyBufferView;
+    PFN_vkDestroyImageView DestroyImageView;
+    PFN_vkDestroySampler DestroySampler;
+    PFN_vkDestroyPipeline DestroyPipeline;
+    PFN_vkDestroyDescriptorPool DestroyDescriptorPool;
+    PFN_vkDestroyQueryPool DestroyQueryPool;
+    PFN_vkDestroySemaphore DestroySemaphore;
+    PFN_vkDestroyFence DestroyFence;
+    PFN_vkDestroyEvent DestroyEvent;
+
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+    pthread_t thread;
+    int thread_started, stop, shutdown, lost;
+    DeferQueue q[DF_MAX_QUEUES];
+    int nq;
+    DeferEntry *head, *tail;
+    uint32_t pending;
+    /* stats */
+    uint64_t in_flight[DF_NTYPES];  /* still referenced by in-flight work at destroy time */
+    uint64_t immediate;
+    uint64_t max_pending;
+    double max_wait_ms;
+    double last_log;
+    uint64_t logged_total;
+} DeferState;
+
+static int defer_enabled(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("MALI_COMPAT_DEFER_DESTROY");
+        v = (e && e[0] == '1');
+    }
+    return v;
+}
+
+static double df_now(void)
+{
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+static void df_real_destroy(DeferState *s, int type, uint64_t h)
+{
+    VkDevice d = s->device;
+    switch (type) {
+    case DF_MEMORY:          s->FreeMemory(d, (VkDeviceMemory)h, NULL); break;
+    case DF_BUFFER:          s->DestroyBuffer(d, (VkBuffer)h, NULL); break;
+    case DF_IMAGE:           s->DestroyImage(d, (VkImage)h, NULL); break;
+    case DF_BUFFER_VIEW:     s->DestroyBufferView(d, (VkBufferView)h, NULL); break;
+    case DF_IMAGE_VIEW:      s->DestroyImageView(d, (VkImageView)h, NULL); break;
+    case DF_SAMPLER:         s->DestroySampler(d, (VkSampler)h, NULL); break;
+    case DF_PIPELINE:        s->DestroyPipeline(d, (VkPipeline)h, NULL); break;
+    case DF_DESCRIPTOR_POOL: s->DestroyDescriptorPool(d, (VkDescriptorPool)h, NULL); break;
+    case DF_QUERY_POOL:      s->DestroyQueryPool(d, (VkQueryPool)h, NULL); break;
+    case DF_SEMAPHORE:       s->DestroySemaphore(d, (VkSemaphore)h, NULL); break;
+    case DF_FENCE:           s->DestroyFence(d, (VkFence)h, NULL); break;
+    case DF_EVENT:           s->DestroyEvent(d, (VkEvent)h, NULL); break;
+    }
+}
+
+/* completed[i] for every registered queue; returns 0 on device lost. Lock held. */
+static int df_completed(DeferState *s, uint64_t *done)
+{
+    for (int i = 0; i < s->nq; i++) {
+        uint64_t v = 0;
+        VkResult r = s->GetSemaphoreCounterValue(s->device, s->q[i].sem, &v);
+        if (r != VK_SUCCESS) { s->lost = 1; return 0; }
+        done[i] = v;
+    }
+    return 1;
+}
+
+static void df_log_stats(DeferState *s, int force)
+{
+    uint64_t tot = 0;
+    for (int t = 0; t < DF_NTYPES; t++) tot += s->in_flight[t];
+    double now = df_now();
+    if (!force && (tot == s->logged_total || now - s->last_log < 30.0))
+        return;
+    s->last_log = now;
+    s->logged_total = tot;
+    char buf[512]; int o = 0;
+    for (int t = 0; t < DF_NTYPES; t++)
+        if (s->in_flight[t])
+            o += snprintf(buf + o, sizeof(buf) - o, " %s=%llu", df_names[t], (unsigned long long)s->in_flight[t]);
+    time_t tt = time(NULL); struct tm tm; localtime_r(&tt, &tm);
+    fprintf(stderr, "mali-compat: DEFER %02d:%02d:%02d destroyed while GPU still busy:%s (total %llu, pending %u, max pending %llu, max wait %.1f ms, immediate %llu)\n",
+            tm.tm_hour, tm.tm_min, tm.tm_sec, o ? buf : " none", (unsigned long long)tot, s->pending,
+            (unsigned long long)s->max_pending, s->max_wait_ms, (unsigned long long)s->immediate);
+}
+
+/* Destroy every entry whose targets are reached (all, if force). Lock held; the
+ * real destroys run with the lock released. */
+static void df_reap(DeferState *s, int force)
+{
+    uint64_t done[DF_MAX_QUEUES] = {0};
+    if (!force && !s->lost && !df_completed(s, done))
+        force = 1;
+    if (s->lost) force = 1;
+    DeferEntry *ready = NULL, **pp = &s->head, *prev = NULL;
+    struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+    while (*pp) {
+        DeferEntry *e = *pp;
+        int ok = 1;
+        if (!force)
+            for (int i = 0; i < s->nq; i++)
+                if (done[i] < e->target[i]) { ok = 0; break; }
+        if (ok) {
+            *pp = e->next;
+            if (s->tail == e) s->tail = prev;
+            s->pending--;
+            double w = (now.tv_sec - e->t0.tv_sec) * 1e3 + (now.tv_nsec - e->t0.tv_nsec) / 1e6;
+            if (w > s->max_wait_ms) s->max_wait_ms = w;
+            e->next = ready;
+            ready = e;
+        } else {
+            prev = e;
+            pp = &e->next;
+        }
+    }
+    if (!ready) return;
+    pthread_mutex_unlock(&s->lock);
+    /* ready is reversed; restore FIFO order (buffer before its memory, etc.) */
+    DeferEntry *fifo = NULL;
+    while (ready) { DeferEntry *n = ready->next; ready->next = fifo; fifo = ready; ready = n; }
+    while (fifo) {
+        DeferEntry *n = fifo->next;
+        df_real_destroy(s, fifo->type, fifo->handle);
+        free(fifo);
+        fifo = n;
+    }
+    pthread_mutex_lock(&s->lock);
+}
+
+static void *df_thread(void *arg)
+{
+    DeferState *s = (DeferState *)arg;
+    pthread_mutex_lock(&s->lock);
+    while (!s->stop) {
+        if (!s->head) {
+            pthread_cond_wait(&s->cond, &s->lock);
+            continue;
+        }
+        df_reap(s, 0);
+        df_log_stats(s, 0);
+        if (s->head) {
+            struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_nsec += 1000000;   /* 1 ms poll while something is pending */
+            if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+            pthread_cond_timedwait(&s->cond, &s->lock, &ts);
+        }
+    }
+    pthread_mutex_unlock(&s->lock);
+    return NULL;
+}
+
+/* Returns 1 if the object was queued (caller must not destroy it). */
+static int defer_destroy(DeviceEntry *de, int type, uint64_t h, const VkAllocationCallbacks *alloc)
+{
+    DeferState *s = de ? de->defer : NULL;
+    if (!s || !h || alloc || s->shutdown || s->lost)
+        return 0;
+    pthread_mutex_lock(&s->lock);
+    if (s->nq == 0) { pthread_mutex_unlock(&s->lock); return 0; }
+    uint64_t done[DF_MAX_QUEUES] = {0};
+    int busy = 0;
+    if (df_completed(s, done)) {
+        for (int i = 0; i < s->nq; i++)
+            if (done[i] < __atomic_load_n(&s->q[i].submitted, __ATOMIC_ACQUIRE)) { busy = 1; break; }
+    }
+    if (!busy || s->lost) {
+        s->immediate++;
+        pthread_mutex_unlock(&s->lock);
+        return 0;
+    }
+    DeferEntry *e = (DeferEntry *)calloc(1, sizeof(*e));
+    if (!e) { pthread_mutex_unlock(&s->lock); return 0; }
+    e->type = type;
+    e->handle = h;
+    for (int i = 0; i < s->nq; i++)
+        e->target[i] = __atomic_load_n(&s->q[i].submitted, __ATOMIC_ACQUIRE);
+    clock_gettime(CLOCK_MONOTONIC, &e->t0);
+    if (s->tail) s->tail->next = e; else s->head = e;
+    s->tail = e;
+    s->pending++;
+    if (s->pending > s->max_pending) s->max_pending = s->pending;
+    s->in_flight[type]++;
+    pthread_cond_signal(&s->cond);
+    pthread_mutex_unlock(&s->lock);
+    return 1;
+}
+
+static int df_queue_index(DeferState *s, VkQueue queue)
+{
+    int n = __atomic_load_n(&s->nq, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n; i++)
+        if (s->q[i].queue == queue) return i;
+    pthread_mutex_lock(&s->lock);
+    int idx = -1;
+    for (int i = 0; i < s->nq; i++)
+        if (s->q[i].queue == queue) { idx = i; break; }
+    if (idx < 0 && s->nq < DF_MAX_QUEUES) {
+        VkSemaphoreTypeCreateInfo tci = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+                                         .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE, .initialValue = 0};
+        VkSemaphoreCreateInfo sci = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &tci};
+        VkSemaphore sem = VK_NULL_HANDLE;
+        if (s->CreateSemaphore(s->device, &sci, NULL, &sem) == VK_SUCCESS) {
+            idx = s->nq;
+            s->q[idx].queue = queue;
+            s->q[idx].sem = sem;
+            s->q[idx].submitted = 0;
+            __atomic_store_n(&s->nq, idx + 1, __ATOMIC_RELEASE);
+            fprintf(stderr, "mali-compat: deferred destroy: tracking queue %d (%p)\n", idx, (void *)queue);
+        }
+    }
+    pthread_mutex_unlock(&s->lock);
+    return idx;
+}
+
+/* vkQueueSubmit2 with the layer timeline signal appended to the last batch. */
+static VkResult defer_submit2(DeviceEntry *de, VkQueue queue, uint32_t n, const VkSubmitInfo2 *subs,
+                              VkFence fence, PFN_vkQueueSubmit2 next)
+{
+    DeferState *s = de->defer;
+    int qi = (s && n && subs) ? df_queue_index(s, queue) : -1;
+    if (qi < 0)
+        return next(queue, n, subs, fence);
+    uint64_t val = s->q[qi].submitted + 1;
+    VkSubmitInfo2 stack_subs[8];
+    VkSubmitInfo2 *cp = n <= 8 ? stack_subs : (VkSubmitInfo2 *)malloc(n * sizeof(*cp));
+    const VkSubmitInfo2 *last = &subs[n - 1];
+    VkSemaphoreSubmitInfo stack_sig[8];
+    uint32_t ns = last->signalSemaphoreInfoCount + 1;
+    VkSemaphoreSubmitInfo *sig = ns <= 8 ? stack_sig : (VkSemaphoreSubmitInfo *)malloc(ns * sizeof(*sig));
+    if (!cp || !sig) {
+        if (cp && cp != stack_subs) free(cp);
+        if (sig && sig != stack_sig) free(sig);
+        return next(queue, n, subs, fence);
+    }
+    memcpy(cp, subs, n * sizeof(*cp));
+    if (last->signalSemaphoreInfoCount)
+        memcpy(sig, last->pSignalSemaphoreInfos, last->signalSemaphoreInfoCount * sizeof(*sig));
+    sig[ns - 1] = (VkSemaphoreSubmitInfo){.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+                                          .semaphore = s->q[qi].sem, .value = val,
+                                          .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+    cp[n - 1].signalSemaphoreInfoCount = ns;
+    cp[n - 1].pSignalSemaphoreInfos = sig;
+    VkResult r = next(queue, n, cp, fence);
+    if (r == VK_SUCCESS)
+        __atomic_store_n(&s->q[qi].submitted, val, __ATOMIC_RELEASE);
+    if (cp != stack_subs) free(cp);
+    if (sig != stack_sig) free(sig);
+    return r;
+}
+
+/* vkQueueSubmit: append one extra batch that only signals the layer timeline. */
+static VkResult defer_submit1(DeviceEntry *de, VkQueue queue, uint32_t n, const VkSubmitInfo *subs,
+                              VkFence fence, PFN_vkQueueSubmit next)
+{
+    DeferState *s = de->defer;
+    int qi = (s && n && subs) ? df_queue_index(s, queue) : -1;
+    if (qi < 0)
+        return next(queue, n, subs, fence);
+    uint64_t val = s->q[qi].submitted + 1;
+    VkSubmitInfo stack_subs[8];
+    VkSubmitInfo *cp = (n + 1) <= 8 ? stack_subs : (VkSubmitInfo *)malloc((n + 1) * sizeof(*cp));
+    if (!cp)
+        return next(queue, n, subs, fence);
+    memcpy(cp, subs, n * sizeof(*cp));
+    VkTimelineSemaphoreSubmitInfo tsi = {.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+                                         .signalSemaphoreValueCount = 1, .pSignalSemaphoreValues = &val};
+    cp[n] = (VkSubmitInfo){.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = &tsi,
+                           .signalSemaphoreCount = 1, .pSignalSemaphores = &s->q[qi].sem};
+    VkResult r = next(queue, n + 1, cp, fence);
+    if (r == VK_SUCCESS)
+        __atomic_store_n(&s->q[qi].submitted, val, __ATOMIC_RELEASE);
+    if (cp != stack_subs) free(cp);
+    return r;
+}
+
+static void defer_init_device(DeviceEntry *de, PFN_vkGetDeviceProcAddr gdpa, VkDevice device)
+{
+    if (!defer_enabled())
+        return;
+    DeferState *s = (DeferState *)calloc(1, sizeof(*s));
+    if (!s) return;
+    s->device = device;
+#define DFP(f, name) s->f = (PFN_vk##f)gdpa(device, name)
+    DFP(CreateSemaphore, "vkCreateSemaphore");
+    DFP(GetSemaphoreCounterValue, "vkGetSemaphoreCounterValue");
+    if (!s->GetSemaphoreCounterValue) DFP(GetSemaphoreCounterValue, "vkGetSemaphoreCounterValueKHR");
+    DFP(DeviceWaitIdle, "vkDeviceWaitIdle");
+    DFP(FreeMemory, "vkFreeMemory");
+    DFP(DestroyBuffer, "vkDestroyBuffer");
+    DFP(DestroyImage, "vkDestroyImage");
+    DFP(DestroyBufferView, "vkDestroyBufferView");
+    DFP(DestroyImageView, "vkDestroyImageView");
+    DFP(DestroySampler, "vkDestroySampler");
+    DFP(DestroyPipeline, "vkDestroyPipeline");
+    DFP(DestroyDescriptorPool, "vkDestroyDescriptorPool");
+    DFP(DestroyQueryPool, "vkDestroyQueryPool");
+    DFP(DestroySemaphore, "vkDestroySemaphore");
+    DFP(DestroyFence, "vkDestroyFence");
+    DFP(DestroyEvent, "vkDestroyEvent");
+#undef DFP
+    if (!s->CreateSemaphore || !s->GetSemaphoreCounterValue || !s->DeviceWaitIdle || !s->FreeMemory ||
+        !s->DestroyBuffer || !s->DestroyImage || !s->DestroyBufferView || !s->DestroyImageView ||
+        !s->DestroySampler || !s->DestroyPipeline || !s->DestroyDescriptorPool || !s->DestroyQueryPool ||
+        !s->DestroySemaphore || !s->DestroyFence || !s->DestroyEvent) {
+        fprintf(stderr, "mali-compat: deferred destroy DISABLED (missing entry points)\n");
+        free(s);
+        return;
+    }
+    /* timelineSemaphore must be enabled on the device: probe once. */
+    VkSemaphoreTypeCreateInfo tci = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+                                     .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE};
+    VkSemaphoreCreateInfo sci = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &tci};
+    VkSemaphore probe;
+    if (s->CreateSemaphore(device, &sci, NULL, &probe) != VK_SUCCESS) {
+        fprintf(stderr, "mali-compat: deferred destroy DISABLED (no timeline semaphores on this device)\n");
+        free(s);
+        return;
+    }
+    s->DestroySemaphore(device, probe, NULL);
+    pthread_mutex_init(&s->lock, NULL);
+    pthread_cond_init(&s->cond, NULL);
+    if (pthread_create(&s->thread, NULL, df_thread, s) == 0)
+        s->thread_started = 1;
+    else {
+        fprintf(stderr, "mali-compat: deferred destroy DISABLED (thread)\n");
+        free(s);
+        return;
+    }
+    de->defer = s;
+    fprintf(stderr, "mali-compat: deferred destroy ENABLED (objects freed only after the GPU is done with them)\n");
+}
+
+/* Called first thing in vkDestroyDevice (app has already waited idle by spec). */
+static void defer_destroy_device(DeviceEntry *de)
+{
+    DeferState *s = de->defer;
+    if (!s) return;
+    s->DeviceWaitIdle(s->device);
+    pthread_mutex_lock(&s->lock);
+    s->stop = 1;
+    pthread_cond_signal(&s->cond);
+    pthread_mutex_unlock(&s->lock);
+    if (s->thread_started) pthread_join(s->thread, NULL);
+    pthread_mutex_lock(&s->lock);
+    df_reap(s, 1);
+    df_log_stats(s, 1);
+    s->shutdown = 1;
+    for (int i = 0; i < s->nq; i++)
+        s->DestroySemaphore(s->device, s->q[i].sem, NULL);
+    pthread_mutex_unlock(&s->lock);
+    de->defer = NULL;
+    free(s);
+}
+
+static void defer_on_device_lost(DeviceEntry *de)
+{
+    DeferState *s = de ? de->defer : NULL;
+    if (!s) return;
+    pthread_mutex_lock(&s->lock);
+    s->lost = 1;
+    df_log_stats(s, 1);
+    pthread_cond_signal(&s->cond);
+    pthread_mutex_unlock(&s->lock);
+}
+
+/* ---- hooks for objects the BC module does not already intercept ---- */
+#define DF_HOOK(Fn, Type, Handle, TYPEID)                                                   \
+    static VKAPI_ATTR void VKAPI_CALL defer_vk##Fn(VkDevice device, Type h,                \
+                                                   const VkAllocationCallbacks *alloc)      \
+    {                                                                                       \
+        DeviceEntry *de = get_device_entry(device);                                         \
+        if (!de || !de->defer) return;                                                      \
+        if (!defer_destroy(de, TYPEID, (uint64_t)(Handle), alloc))                          \
+            de->defer->Fn(device, h, alloc);                                                \
+    }
+DF_HOOK(FreeMemory, VkDeviceMemory, h, DF_MEMORY)
+DF_HOOK(DestroyBuffer, VkBuffer, h, DF_BUFFER)
+DF_HOOK(DestroyImage, VkImage, h, DF_IMAGE)
+DF_HOOK(DestroyBufferView, VkBufferView, h, DF_BUFFER_VIEW)
+DF_HOOK(DestroyImageView, VkImageView, h, DF_IMAGE_VIEW)
+DF_HOOK(DestroySampler, VkSampler, h, DF_SAMPLER)
+DF_HOOK(DestroyPipeline, VkPipeline, h, DF_PIPELINE)
+DF_HOOK(DestroyDescriptorPool, VkDescriptorPool, h, DF_DESCRIPTOR_POOL)
+DF_HOOK(DestroyQueryPool, VkQueryPool, h, DF_QUERY_POOL)
+DF_HOOK(DestroySemaphore, VkSemaphore, h, DF_SEMAPHORE)
+DF_HOOK(DestroyFence, VkFence, h, DF_FENCE)
+DF_HOOK(DestroyEvent, VkEvent, h, DF_EVENT)
+#undef DF_HOOK
+
+/* Used by the BC module's own FreeMemory/DestroyBuffer/DestroyImage hooks. */
+static void defer_or_free_memory(DeviceEntry *de, VkDevice d, VkDeviceMemory m, const VkAllocationCallbacks *a)
+{
+    if (!defer_destroy(de, DF_MEMORY, (uint64_t)m, a)) de->next_FreeMemory(d, m, a);
+}
+static void defer_or_destroy_buffer(DeviceEntry *de, VkDevice d, VkBuffer b, const VkAllocationCallbacks *a)
+{
+    if (!defer_destroy(de, DF_BUFFER, (uint64_t)b, a)) de->next_DestroyBuffer(d, b, a);
+}
+static void defer_or_destroy_image(DeviceEntry *de, VkDevice d, VkImage i, const VkAllocationCallbacks *a)
+{
+    if (!defer_destroy(de, DF_IMAGE, (uint64_t)i, a)) de->next_DestroyImage(d, i, a);
+}
+
+#define DF_PROC(fname, fn) if (strcmp(pName, fname) == 0) return (PFN_vkVoidFunction)fn
+static PFN_vkVoidFunction defer_device_proc(DeviceEntry *de, const char *pName)
+{
+    if (!de->defer || strncmp(pName, "vk", 2) != 0)
+        return NULL;
+    if (!emu_bc_enabled()) {   /* otherwise the BC hooks route these through defer_or_* */
+        DF_PROC("vkFreeMemory", defer_vkFreeMemory);
+        DF_PROC("vkDestroyBuffer", defer_vkDestroyBuffer);
+        DF_PROC("vkDestroyImage", defer_vkDestroyImage);
+    }
+    DF_PROC("vkDestroyBufferView", defer_vkDestroyBufferView);
+    DF_PROC("vkDestroyImageView", defer_vkDestroyImageView);
+    DF_PROC("vkDestroySampler", defer_vkDestroySampler);
+    DF_PROC("vkDestroyPipeline", defer_vkDestroyPipeline);
+    DF_PROC("vkDestroyDescriptorPool", defer_vkDestroyDescriptorPool);
+    DF_PROC("vkDestroyQueryPool", defer_vkDestroyQueryPool);
+    DF_PROC("vkDestroySemaphore", defer_vkDestroySemaphore);
+    DF_PROC("vkDestroyFence", defer_vkDestroyFence);
+    DF_PROC("vkDestroyEvent", defer_vkDestroyEvent);
+    return NULL;
+}
+#undef DF_PROC

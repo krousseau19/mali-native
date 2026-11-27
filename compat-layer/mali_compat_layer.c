@@ -394,6 +394,7 @@ typedef struct {
     pthread_mutex_t pcache_lock;
     uint64_t pcache_new;
     double pcache_last_save;
+    struct DeferState *defer;   /* MALI_COMPAT_DEFER_DESTROY (defer.inc.c) */
 } DeviceEntry;
 
 #define MAX_DEVICES 16
@@ -438,6 +439,8 @@ static uint32_t find_memory_type(const VkPhysicalDeviceMemoryProperties *props,
 }
 
 static void device_lost_hit(DeviceEntry *de, const char *where);
+static int emu_bc_enabled(void);
+#include "defer.inc.c"
 #include "bc_emu.inc.c"
 static void crashlog_install(void);
 static void pcache_init(DeviceEntry *de);
@@ -1840,6 +1843,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateDevice(
             slot->fault_enabled = want_fault && slot->next_GetDeviceFaultInfoEXT;
             crashlog_install();
             bc_emu_init_device(slot, next_gdpa, *pDevice, physicalDevice, ie);
+            defer_init_device(slot, next_gdpa, *pDevice);
             break;
         }
     }
@@ -1874,6 +1878,7 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkDestroyDevice(
     pthread_mutex_unlock(&g_lock);
 
     if (found) {
+        defer_destroy_device(&copy);
         destroy_dummy_resources(&copy);
         if (copy.pcache) {
             if (copy.pcache_new)
@@ -3393,6 +3398,7 @@ static void device_lost_hit(DeviceEntry *de, const char *where)
     if (!de || __atomic_exchange_n(&de->device_lost_logged, 1, __ATOMIC_ACQ_REL))
         return;
     fault_report(de);
+    defer_on_device_lost(de);
     fprintf(stderr, "mali-compat: VK_ERROR_DEVICE_LOST in %s\n", where);
     fflush(stderr);
     fsync(2);
@@ -3493,7 +3499,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkQueueSubmit(
     }
 
     void *snap = has_cbs ? draws_snapshot1(submitCount, pSubmits) : NULL;
-    VkResult res = de->next_QueueSubmit(queue, submitCount, pSubmits, fence);
+    VkResult res = defer_submit1(de, queue, submitCount, pSubmits, fence, de->next_QueueSubmit);
 
     if (res == VK_SUCCESS && has_cbs) {
         throttle_queue_after_submit(de, queue, qidx, slot, snap);
@@ -3529,7 +3535,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkQueueSubmit2(
     }
 
     void *snap = has_cbs ? draws_snapshot2(submitCount, pSubmits) : NULL;
-    VkResult res = de->next_QueueSubmit2(queue, submitCount, pSubmits, fence);
+    VkResult res = defer_submit2(de, queue, submitCount, pSubmits, fence, de->next_QueueSubmit2);
 
     if (res == VK_SUCCESS && has_cbs) {
         throttle_queue_after_submit(de, queue, qidx, slot, snap);
@@ -3642,6 +3648,11 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL compat_GetDeviceProcAddr(
             return de->next_CreateShaderModule ? (PFN_vkVoidFunction)compat_vkCreateShaderModule : NULL;
         if (strcmp(pName, "vkDestroyShaderModule") == 0)
             return de->next_DestroyShaderModule ? (PFN_vkVoidFunction)compat_vkDestroyShaderModule : NULL;
+    }
+    {
+        PFN_vkVoidFunction dff = defer_device_proc(de, pName);
+        if (dff)
+            return dff;
     }
     {
         PFN_vkVoidFunction bcf = bc_emu_device_proc(de, pName);

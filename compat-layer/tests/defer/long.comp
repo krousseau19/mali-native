@@ -1,0 +1,10 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer Src { uint d[]; } src;
+layout(set = 0, binding = 1) buffer Dst { uint d[]; } dst;
+layout(push_constant) uniform P { uint n; uint iters; } pc;
+void main() {
+  uint g = gl_GlobalInvocationID.x, acc = 0u;
+  for (uint i = 0u; i < pc.iters; i++) acc += src.d[(g * 4099u + i * 65537u) % pc.n];
+  dst.d[g % 1024u] = acc;
+}
