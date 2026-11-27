@@ -78,6 +78,7 @@ typedef struct DeferState {
     PFN_vkDestroyFence DestroyFence;
     PFN_vkDestroyEvent DestroyEvent;
     PFN_vkSignalSemaphore SignalSemaphore;
+    PFN_vkDestroySwapchainKHR DestroySwapchainKHR;
     PFN_vkQueueSubmit QueueSubmit;
     PFN_vkCreateFence CreateFence;
     PFN_vkGetFenceStatus GetFenceStatus;
@@ -262,7 +263,9 @@ static int defer_destroy(DeviceEntry *de, int type, uint64_t h, const VkAllocati
         for (int i = 0; i < s->nq; i++)
             if (done[i] < __atomic_load_n(&s->q[i].submitted, __ATOMIC_ACQUIRE)) { busy = 1; break; }
     }
-    if (!busy || s->lost) {
+    /* Keep the app's destroy ORDER: while anything is queued, queue this too
+     * (else an image destroyed at once would die before its still-queued view). */
+    if ((!busy && !s->head) || s->lost) {
         s->immediate++;
         pthread_mutex_unlock(&s->lock);
         return 0;
@@ -552,6 +555,7 @@ static void defer_init_device(DeviceEntry *de, PFN_vkGetDeviceProcAddr gdpa, VkD
     DFP(GetFenceStatus, "vkGetFenceStatus");
     DFP(ResetFences, "vkResetFences");
     DFP(WaitForFences, "vkWaitForFences");
+    DFP(DestroySwapchainKHR, "vkDestroySwapchainKHR");
     DFP(SignalSemaphore, "vkSignalSemaphore");
     if (!s->SignalSemaphore) DFP(SignalSemaphore, "vkSignalSemaphoreKHR");
 #undef DFP
@@ -624,6 +628,33 @@ static void defer_on_device_lost(DeviceEntry *de)
     pthread_mutex_unlock(&s->lock);
 }
 
+/* Wait for every queued object's work and destroy them all now (lock not held). */
+static void defer_flush(DeferState *s)
+{
+    pthread_mutex_lock(&s->lock);
+    for (int i = 0; i < s->nq; i++) {
+        DeferQueue *q = &s->q[i];
+        if (q->fn) {
+            VkFence last = q->fr[(q->fh + q->fn - 1) % DF_FR];
+            pthread_mutex_unlock(&s->lock);
+            s->WaitForFences(s->device, 1, &last, VK_TRUE, 3000000000ull);
+            pthread_mutex_lock(&s->lock);
+        }
+    }
+    df_reap(s, 1);
+    pthread_mutex_unlock(&s->lock);
+}
+
+/* Swapchain images die with the swapchain: queued views of them must go first. */
+static VKAPI_ATTR void VKAPI_CALL defer_vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR sc,
+                                                              const VkAllocationCallbacks *alloc)
+{
+    DeviceEntry *de = get_device_entry(device);
+    if (!de || !de->defer) return;
+    if (de->defer->head) defer_flush(de->defer);
+    de->defer->DestroySwapchainKHR(device, sc, alloc);
+}
+
 /* ---- hooks for objects the BC module does not already intercept ---- */
 #define DF_HOOK(Fn, Type, Handle, TYPEID)                                                   \
     static VKAPI_ATTR void VKAPI_CALL defer_vk##Fn(VkDevice device, Type h,                \
@@ -690,6 +721,7 @@ static PFN_vkVoidFunction defer_device_proc(DeviceEntry *de, const char *pName)
     DF_PROC("vkDestroyFence", defer_vkDestroyFence);
     DF_PROC("vkDestroyEvent", defer_vkDestroyEvent);
     DF_PROC("vkSignalSemaphore", defer_vkSignalSemaphore);
+    if (de->defer->DestroySwapchainKHR) DF_PROC("vkDestroySwapchainKHR", defer_vkDestroySwapchainKHR);
     DF_PROC("vkSignalSemaphoreKHR", defer_vkSignalSemaphore);
     return NULL;
 }
