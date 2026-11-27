@@ -99,6 +99,8 @@ export MALI_COMPAT_PIPELINE_CACHE="${MALI_COMPAT_PIPELINE_CACHE:-$HOME/.cache/ma
 export DXVK_CONFIG="dxgi.maxDeviceMemory = ${MALI_COMPAT_HEAP_SIZE_MB}${DXVK_CONFIG:+; $DXVK_CONFIG}"
 
 LOGFILE="${MALI_VKD3D_LOG:-/tmp/mali-vkd3d-${SteamGameId:-game}.log}"
+# Keep the previous run's logs (a relaunch used to overwrite the crash log).
+for f in "$LOGFILE" "$LOGFILE.mem" "$LOGFILE.wmark"; do [ -f "$f" ] && mv -f "$f" "$f.prev"; done
 
 # Kernel settings + memory watchdog (PSI / MemAvailable): shared with mali-proton.
 GUARD_LIB="${MALI_GUARD_LIB:-/usr/local/lib/mali-native/mali-game-guard.sh}"
