@@ -17,6 +17,11 @@ unset VN_DEBUG
 # Strip Steam/Proton ARM64 Valve layers (VK_LAYER_VALVE_rpo, VK_LAYER_VALVE_fdm_injection)
 # and Fossilize which interfere with libmali r51p0 + vulkan-wsi-layer + Zink.
 unset VK_INSTANCE_LAYERS
+# Proton Experimental ARM64 (2026-11-27) enables FEX's on-disk code cache by default
+# (FEX_DISKCACHE=1 via setdefault). It gets corrupted when the game is killed
+# (GPU fault, watchdog, Steam "Stop") and the next launch then deadlocks in the
+# Wine loader before any window appears. Off unless explicitly set.
+export FEX_DISKCACHE="${FEX_DISKCACHE:-0}"
 unset ENABLE_VK_LAYER_VALVE_steam_fossilize_1
 
 export GALLIUM_DRIVER=zink

@@ -18,6 +18,11 @@ unset PROTON_USE_WINED3D
 unset PROTON_NO_D3D12
 # Strip Steam/Proton ARM64 Valve layers and Fossilize (interfere with libmali + vulkan-wsi-layer).
 unset VK_INSTANCE_LAYERS
+# Proton Experimental ARM64 (2026-11-27) enables FEX's on-disk code cache by default
+# (FEX_DISKCACHE=1 via setdefault). It gets corrupted when the game is killed
+# (GPU fault, watchdog, Steam "Stop") and the next launch then deadlocks in the
+# Wine loader before any window appears. Off unless explicitly set.
+export FEX_DISKCACHE="${FEX_DISKCACHE:-0}"
 unset ENABLE_VK_LAYER_VALVE_steam_fossilize_1
 export DISABLE_VK_LAYER_VALVE_steam_fossilize_1=1
 export WSI_NO_WAYLAND_BYPASS="${WSI_NO_WAYLAND_BYPASS:-1}"
