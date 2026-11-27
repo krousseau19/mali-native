@@ -937,7 +937,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkUnmapMemory2(
 
 static void buf_set_binding(VkBuffer buf, VkDeviceMemory mem, VkDeviceSize off)
 {
-    BufInfo *bi = (BufInfo *)malloc(sizeof(*bi));
+    BufInfo *bi = (BufInfo *)calloc(1, sizeof(*bi));   /* va/size must start at 0: fault report trusts them */
     if (!bi)
         return;
     bi->mem = mem;
