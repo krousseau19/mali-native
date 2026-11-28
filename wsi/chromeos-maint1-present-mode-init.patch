@@ -1,0 +1,15 @@
+diff --git a/wsi/extensions/swapchain_maintenance.cpp b/wsi/extensions/swapchain_maintenance.cpp
+index 9c64abd..a92c631 100644
+--- a/wsi/extensions/swapchain_maintenance.cpp
++++ b/wsi/extensions/swapchain_maintenance.cpp
+@@ -72,6 +72,10 @@ VkResult wsi_ext_swapchain_maintenance1::handle_swapchain_present_modes_create_i
+       auto &instance = device_data.instance_data;
+       wsi::surface_properties *props = wsi::get_surface_properties(instance, surface);
+       assert(props != nullptr);
++      /* m_present_mode is only set by later present-time mode switches: compare against the
++       * mode the swapchain is created with (was uninitialised -> "present modes incompatible",
++       * e.g. Blender's Vulkan backend on Wayland). */
++      m_present_mode = swapchain_create_info->presentMode;
+       for (uint32_t i = 0; i < swapchain_present_modes_create_info->presentModeCount; i++)
+       {
+          auto res =

@@ -20,7 +20,7 @@ fi
 cd "$SRC"
 git checkout -q -f "$REV"
 git clean -q -fdx -e build
-for p in chromeos-exo-wl-compositor-v3.patch chromeos-exo-mailbox.patch chromeos-shm-cached.patch chromeos-dri3-vsync.patch; do
+for p in chromeos-exo-wl-compositor-v3.patch chromeos-exo-mailbox.patch chromeos-shm-cached.patch chromeos-dri3-vsync.patch chromeos-maint1-present-mode-init.patch; do
     git apply "$HERE/$p"
 done
 # -ffile-prefix-map: no build path in the binary (log messages embed __FILE__) -> reproducible
