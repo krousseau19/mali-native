@@ -3599,6 +3599,36 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkQueueSubmit2(
     return res;
 }
 
+/* ---- MALI_COMPAT_KEEP_BUFFER_VIEWS=1: never destroy VkBufferViews ----
+ * On Mali (Valhall) a texel-buffer descriptor in a descriptor set refers to memory owned
+ * by the VkBufferView. D3D12 descriptors are plain copies: vkd3d-proton may destroy a view
+ * while some descriptor heap slot still names it, and a shader reading that slot (even
+ * out of bounds, relying on robustness) makes the Attribute Descriptor Cache fetch freed
+ * memory (MH Rise: compute 99f068acdb903b6e, ADC TRANSLATION_FAULT at a low VA).
+ * Diagnostic / workaround: leak the views (counted in the log). */
+static int keep_bviews_enabled(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("MALI_COMPAT_KEEP_BUFFER_VIEWS");
+        v = e && e[0] == '1';
+        if (v) fprintf(stderr, "mali-compat: VkBufferViews are never destroyed (MALI_COMPAT_KEEP_BUFFER_VIEWS=1)\n");
+    }
+    return v;
+}
+
+static VKAPI_ATTR void VKAPI_CALL compat_vkDestroyBufferView_keep(VkDevice device, VkBufferView view,
+                                                                  const VkAllocationCallbacks *alloc)
+{
+    (void)device; (void)alloc;
+    static uint64_t kept;
+    if (!view) return;
+    uint64_t n = __atomic_add_fetch(&kept, 1, __ATOMIC_RELAXED);
+    if ((n & (n - 1)) == 0)       /* log at 1, 2, 4, 8, ... */
+        fprintf(stderr, "mali-compat: KEEP_BUFFER_VIEWS: %llu vkDestroyBufferView calls skipped\n",
+                (unsigned long long)n);
+}
+
 /* ---- GetProcAddr intercepts ---- */
 
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL compat_GetDeviceProcAddr(
@@ -3701,6 +3731,8 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL compat_GetDeviceProcAddr(
         if (strcmp(pName, "vkDestroyShaderModule") == 0)
             return de->next_DestroyShaderModule ? (PFN_vkVoidFunction)compat_vkDestroyShaderModule : NULL;
     }
+    if (keep_bviews_enabled() && strcmp(pName, "vkDestroyBufferView") == 0)
+        return (PFN_vkVoidFunction)compat_vkDestroyBufferView_keep;
     {
         PFN_vkVoidFunction trf = trace_device_proc(de, pName);
         if (trf)
