@@ -72,7 +72,11 @@ static void st_submit_done(int has_cbs, double t0, double t_bc, double t_thr)
     double gap = -1, avg = 0;
     double acc_sub = 0, acc_bc = 0, acc_th = 0, acc_drv = 0, acc_wait = 0;
     unsigned acc_n = 0;
-    if (!has_cbs) {                          /* WSI present payload = one frame */
+    /* WSI present payload = one frame. Apps (DXVK) also make command-buffer-less
+     * submits: several within 2 ms are merged into one frame. */
+    if (!has_cbs && g_st.last_present > 0 && end - g_st.last_present < 2.0) {
+        /* same frame: nothing to do */
+    } else if (!has_cbs) {
         if (g_st.last_present > 0) {
             gap = end - g_st.last_present;
             avg = g_st.avg_gap > 0 ? g_st.avg_gap : gap;
