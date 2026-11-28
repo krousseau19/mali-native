@@ -39,6 +39,7 @@ CC="gcc -O1 -I$VKH/include -I$REPO/compat-layer"
   $CC -o "$B/clip_gpu_test" "$T/clip/clip_gpu_test.c" -lvulkan -lm
   $CC -o "$B/desc_test" "$T/desc/desc_test.c" -lvulkan -lm
   $CC -o "$B/uaf_test" "$T/defer/uaf_test.c" -lvulkan
+  $CC -o "$B/freed_va_test" "$T/fault/freed_va_test.c" -lvulkan
   $CC -o "$B/noatt_test" "$T/noatt/noatt_test.c" -lvulkan -lm
   $CC -o "$B/cached_readback_test" "$REPO/wsi/tests/cached_readback_test.c" -lvulkan
   cd "$B"
@@ -47,6 +48,7 @@ CC="gcc -O1 -I$VKH/include -I$REPO/compat-layer"
   glslc "$T/clip/fs_red.frag" -o fs_red.frag.spv
   glslc "$T/desc/read.comp" -o read.comp.spv
   glslc "$T/defer/long.comp" -o long.comp.spv
+  glslc --target-env=vulkan1.3 "$T/fault/read_va.comp" -o read_va.comp.spv
   glslc "$T/noatt/tri.vert" -o tri.vert.spv
   glslc "$T/noatt/uav.frag" -o uav.frag.spv
 ) > "$LOG/build.txt" 2>&1 || { echo "FAILED to build the tests (see $LOG/build.txt)"; exit 2; }
@@ -119,6 +121,8 @@ check wrapper-dxvk-defaults '^INFLIGHT=0 TRANSCODE=0 FL= TEXEL= BC=1 RB2=1 HEAP=
 check wrapper-vkd3d-defaults '^INFLIGHT=3 TRANSCODE=1 FL=12_0 TEXEL=1 BC=1 RB2=1 HEAP=4096 WINED3D=0 .*profile large' \
     sh -c "SteamGameId=w2 MALI_MEM_TOTAL_MB=15372 MALI_VKD3D_LOG=$W/w2.log MALI_VKD3D_WATERMARK=0 MALI_VKD3D_MIN_FREE_KB=0 $GUARD sh $(WRAP mali-vkd3d) sh -c '$SHOWENV; sleep 2 & wait'; sleep 1; cat $W/w2.log.wmark | tr '\\n' ' '"
 if [ $FAULTS = 1 ]; then
+check fault-report-freed-va 'FREED VkDeviceMemory .*0x10000000. [0-9.]+ s ago' \
+      sh -c "n=\$(wc -l < /tmp/mali-compat-fault.log 2>/dev/null || echo 0); $VK MALI_COMPAT_FAULT_REPORT=1 MALI_COMPAT_EMULATE_BC=1 MALI_COMPAT_EXIT_ON_DEVICE_LOST=0 ./freed_va_test; tail -n +\$((n+1)) /tmp/mali-compat-fault.log"
 check fault-exit-on-device-lost 'EXIT_ON_DEVICE_LOST -> killing process' \
       $VK MALI_COMPAT_FAULT_REPORT=1 MALI_COMPAT_CLAMP_NOATT=0 MALI_COMPAT_EXIT_ON_DEVICE_LOST=1 NOATT_KEEP_SECONDS=15 ./noatt_test 65536 65536 256
 check fault-no-exit-by-default 'still running after 3 s' \

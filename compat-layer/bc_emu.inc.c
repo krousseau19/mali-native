@@ -236,7 +236,23 @@ typedef struct {
     int host_visible;
     void *mapped;           /* app mapping (or imported host pointer) */
     VkDeviceSize map_offset;
+    VkDeviceAddress va;     /* GPU base address, deduced from a bound buffer's address (0 = unknown) */
+    double t_alloc;         /* CLOCK_MONOTONIC seconds */
 } MemInfo;
+
+/* Freed-object history for the fault report: was the faulting address memory the app
+ * had already freed (use after free) or that was freed and handed out again? */
+typedef struct { VkDeviceAddress lo; VkDeviceSize size; double t_free, t_alloc; uint8_t kind; } FreedRange;
+#define FREED_RING 16384
+static FreedRange g_freed[FREED_RING];
+static uint64_t g_freed_n;              /* total recorded; ring index = n % FREED_RING */
+static double fr_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
+static void freed_note(uint8_t kind, VkDeviceAddress lo, VkDeviceSize size, double t_alloc)   /* g_bc_lock held */
+{
+    if (!lo || !size) return;
+    FreedRange *e = &g_freed[g_freed_n++ % FREED_RING];
+    e->lo = lo; e->size = size; e->t_free = fr_now(); e->t_alloc = t_alloc; e->kind = kind;
+}
 
 typedef struct {
     VkDeviceMemory mem;
@@ -830,6 +846,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkAllocateMemory(
     if (!mi)
         return r;
     mi->size = pai.allocationSize;
+    mi->t_alloc = fr_now();
     for (const VkBaseInStructure *c = (const VkBaseInStructure *)ai->pNext; c; c = c->pNext)
         if (c->sType == VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO)
             mi->dedicated = 1;
@@ -867,6 +884,7 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkFreeMemory(
     if (mem) {
         pthread_mutex_lock(&g_bc_lock);
         MemInfo *mi = (MemInfo *)u64map_del(&g_mems, HKEY(mem));
+        if (mi) freed_note(0, mi->va, mi->size, mi->t_alloc);
         pthread_mutex_unlock(&g_bc_lock);
         if (mi) {
             __atomic_sub_fetch(&g_mem_app, (int64_t)mi->size, __ATOMIC_RELAXED);
@@ -979,7 +997,11 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkDestroyBuffer(
     DeviceEntry *de = get_device_entry(device);
     if (buf) {
         pthread_mutex_lock(&g_bc_lock);
-        void *bi = u64map_del(&g_bufs, HKEY(buf));
+        BufInfo *bi = (BufInfo *)u64map_del(&g_bufs, HKEY(buf));
+        if (bi && bi->va) {
+            MemInfo *m = (MemInfo *)u64map_get(&g_mems, HKEY(bi->mem));
+            freed_note(1, bi->va, m && m->size > bi->offset ? m->size - bi->offset : 0, m ? m->t_alloc : 0);
+        }
         pthread_mutex_unlock(&g_bc_lock);
         free(bi);
     }
@@ -1900,9 +1922,54 @@ static VKAPI_ATTR VkDeviceAddress VKAPI_CALL compat_vkGetBufferDeviceAddress(VkD
     VkDeviceAddress va = de->next_GetBufferDeviceAddress(device, info);
     pthread_mutex_lock(&g_bc_lock);
     BufInfo *b = (BufInfo *)u64map_get(&g_bufs, HKEY(info->buffer));
-    if (b) b->va = va;
+    if (b) {
+        b->va = va;
+        MemInfo *m = va ? (MemInfo *)u64map_get(&g_mems, HKEY(b->mem)) : NULL;
+        if (m && !m->va && va >= b->offset) m->va = va - b->offset;
+    }
     pthread_mutex_unlock(&g_bc_lock);
     return va;
+}
+
+static void fault_explain_va(FILE *f, VkDeviceAddress va)
+{
+    double now = fr_now();
+    pthread_mutex_lock(&g_bc_lock);
+    /* live VkDeviceMemory containing it (images included, once a buffer on it gave its address) */
+    int live = 0;
+    for (size_t k = 0; k < g_mems.cap; k++) {
+        if (!g_mems.keys[k]) continue;
+        MemInfo *m = (MemInfo *)g_mems.vals[k];
+        if (m && m->va && va >= m->va && va < m->va + m->size) {
+            fprintf(f, "    -> inside LIVE VkDeviceMemory [0x%llx, +0x%llx) allocated %.3f s ago, offset 0x%llx\n",
+                    (unsigned long long)m->va, (unsigned long long)m->size, now - m->t_alloc,
+                    (unsigned long long)(va - m->va));
+            live++;
+        }
+    }
+    if (!live)
+        fprintf(f, "    -> not inside any live VkDeviceMemory with a known address\n");
+    /* freed history, newest first */
+    uint64_t n = g_freed_n, lim = n < FREED_RING ? n : FREED_RING;
+    int hits = 0;
+    unsigned recent1 = 0, recent5 = 0;
+    for (uint64_t i = 0; i < lim; i++) {
+        FreedRange *e = &g_freed[(n - 1 - i) % FREED_RING];
+        double ago = now - e->t_free;
+        if (ago < 1.0) recent1++;
+        if (ago < 5.0) recent5++;
+        if (va >= e->lo && va < e->lo + e->size && hits < 8) {
+            fprintf(f, "    -> FREED %s [0x%llx, +0x%llx) %.3f s ago (it had lived %.3f s), offset 0x%llx\n",
+                    e->kind ? "VkBuffer" : "VkDeviceMemory", (unsigned long long)e->lo, (unsigned long long)e->size,
+                    ago, e->t_alloc > 0 ? e->t_free - e->t_alloc : -1.0, (unsigned long long)(va - e->lo));
+            hits++;
+        }
+    }
+    if (!hits)
+        fprintf(f, "    -> not inside any of the last %llu freed buffers/memories\n", (unsigned long long)lim);
+    fprintf(f, "    (frees recorded: %llu total, %u in the last 1 s, %u in the last 5 s)\n",
+            (unsigned long long)n, recent1, recent5);
+    pthread_mutex_unlock(&g_bc_lock);
 }
 
 static void fault_report(DeviceEntry *de)
@@ -1956,6 +2023,7 @@ static void fault_report(DeviceEntry *de)
                     (unsigned long long)best_lo, (unsigned long long)best_sz, (unsigned long long)best_hi_dist);
         else
             fprintf(f, "    -> below every known buffer address (null/garbage base?)\n");
+        fault_explain_va(f, va);
     }
     for (uint32_t i = 0; i < counts.vendorInfoCount; i++)
         fprintf(f, "  vendor[%u] code=0x%llx data=0x%llx \"%s\"\n", i, (unsigned long long)vend[i].vendorFaultCode,
