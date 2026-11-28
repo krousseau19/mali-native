@@ -292,6 +292,12 @@ typedef struct {
     PFN_vkCmdPushDescriptorSetKHR next_CmdPushDescriptorSetKHR;
     PFN_vkCmdPushDescriptorSet2 next_CmdPushDescriptorSet2;
     PFN_vkCmdBindDescriptorSets next_CmdBindDescriptorSets;
+    PFN_vkCmdBindPipeline rb_next_CmdBindPipeline;
+    PFN_vkCmdBindDescriptorSets rb_next_CmdBindDescriptorSets;
+    PFN_vkCmdPushConstants rb_next_CmdPushConstants;
+    PFN_vkCmdDispatch rb_next_CmdDispatch;
+    PFN_vkCmdDispatchIndirect rb_next_CmdDispatchIndirect;
+    PFN_vkCmdDispatchBase rb_next_CmdDispatchBase;
     PFN_vkCmdBindDescriptorSets2 next_CmdBindDescriptorSets2;
     PFN_vkCmdPushConstants next_CmdPushConstants;
     PFN_vkCmdPushConstants2 next_CmdPushConstants2;
@@ -468,7 +474,10 @@ static void trace_note_pipeline(VkPipeline pipe, int bp, uint32_t nst, const VkP
 #include "defer.inc.c"
 #include "stall.inc.c"
 #include "m6.inc.c"
+static void rebind_cb_begin(VkCommandBuffer cb);
+static void rebind_cb_free(VkCommandBuffer cb);
 #include "bc_emu.inc.c"
+#include "rebind.inc.c"
 static void crashlog_install(void);
 static void pcache_init(DeviceEntry *de);
 static void pcache_save(DeviceEntry *de, const char *why);
@@ -1749,6 +1758,14 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateDevice(
             slot->next_CmdPushDescriptorSetKHR =
                 (PFN_vkCmdPushDescriptorSetKHR)next_gdpa(*pDevice, "vkCmdPushDescriptorSetKHR");
             slot->next_CmdBindDescriptorSets = (PFN_vkCmdBindDescriptorSets)next_gdpa(*pDevice, "vkCmdBindDescriptorSets");
+            slot->rb_next_CmdBindPipeline = (PFN_vkCmdBindPipeline)next_gdpa(*pDevice, "vkCmdBindPipeline");
+            slot->rb_next_CmdBindDescriptorSets = slot->next_CmdBindDescriptorSets;
+            slot->rb_next_CmdPushConstants = (PFN_vkCmdPushConstants)next_gdpa(*pDevice, "vkCmdPushConstants");
+            slot->rb_next_CmdDispatch = (PFN_vkCmdDispatch)next_gdpa(*pDevice, "vkCmdDispatch");
+            slot->rb_next_CmdDispatchIndirect = (PFN_vkCmdDispatchIndirect)next_gdpa(*pDevice, "vkCmdDispatchIndirect");
+            slot->rb_next_CmdDispatchBase = (PFN_vkCmdDispatchBase)next_gdpa(*pDevice, "vkCmdDispatchBase");
+            if (!slot->rb_next_CmdDispatchBase)
+                slot->rb_next_CmdDispatchBase = (PFN_vkCmdDispatchBase)next_gdpa(*pDevice, "vkCmdDispatchBaseKHR");
             slot->next_CmdBindDescriptorSets2 = (PFN_vkCmdBindDescriptorSets2)next_gdpa(*pDevice, "vkCmdBindDescriptorSets2");
             if (!slot->next_CmdBindDescriptorSets2)
                 slot->next_CmdBindDescriptorSets2 = (PFN_vkCmdBindDescriptorSets2)next_gdpa(*pDevice, "vkCmdBindDescriptorSets2KHR");
@@ -3743,6 +3760,11 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL compat_GetDeviceProcAddr(
             return de->next_CreateShaderModule ? (PFN_vkVoidFunction)compat_vkCreateShaderModule : NULL;
         if (strcmp(pName, "vkDestroyShaderModule") == 0)
             return de->next_DestroyShaderModule ? (PFN_vkVoidFunction)compat_vkDestroyShaderModule : NULL;
+    }
+    {
+        PFN_vkVoidFunction rb = rebind_device_proc(de, pName);
+        if (rb)
+            return rb;
     }
     {
         PFN_vkVoidFunction m6 = m6_device_proc(de, pName);

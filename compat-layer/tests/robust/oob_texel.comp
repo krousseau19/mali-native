@@ -1,0 +1,13 @@
+#version 450
+// Same pattern as vkd3d-proton's typed-buffer copy (MH Rise 99f068acdb903b6e):
+// out-of-range threads use index 0x3FFFFFFC and rely on robustness (read 0, write dropped).
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) uniform usamplerBuffer src;
+layout(set = 0, binding = 1, r32ui) uniform writeonly uimageBuffer dst;
+layout(push_constant) uniform PC { uint count; uint oob; } pc;
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint idx = i < pc.count ? i : pc.oob;
+    uint v = texelFetch(src, int(idx)).x;
+    imageStore(dst, int(idx), uvec4(v + 1u));
+}
