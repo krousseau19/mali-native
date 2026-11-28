@@ -1967,6 +1967,37 @@ static void fault_explain_va(FILE *f, VkDeviceAddress va)
     }
     if (!hits)
         fprintf(f, "    -> not inside any of the last %llu freed buffers/memories\n", (unsigned long long)lim);
+    /* Address truncated to 32 bits? (fault VA < 4 GiB while every GPU VA here is ~0x5f_xxxxxxxx):
+     * look for live / freed memory whose LOW 32 bits contain it. */
+    if (va < (1ull << 32)) {
+        int th = 0;
+        for (size_t k = 0; k < g_mems.cap && th < 8; k++) {
+            if (!g_mems.keys[k]) continue;
+            MemInfo *m = (MemInfo *)g_mems.vals[k];
+            if (!m || !m->va) continue;
+            VkDeviceAddress hi = m->va & ~0xffffffffull, full = hi | va;
+            for (int w = 0; w < 2 && th < 8; w++, full += 1ull << 32)   /* range may cross a 4 GiB boundary */
+                if (full >= m->va && full < m->va + m->size) {
+                    fprintf(f, "    -> TRUNCATED? low 32 bits match LIVE VkDeviceMemory [0x%llx, +0x%llx) at 0x%llx (offset 0x%llx, allocated %.3f s ago)\n",
+                            (unsigned long long)m->va, (unsigned long long)m->size, (unsigned long long)full,
+                            (unsigned long long)(full - m->va), now - m->t_alloc);
+                    th++;
+                }
+        }
+        for (uint64_t i = 0; i < lim && th < 12; i++) {
+            FreedRange *e = &g_freed[(n - 1 - i) % FREED_RING];
+            VkDeviceAddress full = (e->lo & ~0xffffffffull) | va;
+            for (int w = 0; w < 2 && th < 12; w++, full += 1ull << 32)
+                if (full >= e->lo && full < e->lo + e->size) {
+                    fprintf(f, "    -> TRUNCATED? low 32 bits match FREED %s [0x%llx, +0x%llx) freed %.3f s ago, at offset 0x%llx\n",
+                            e->kind ? "VkBuffer" : "VkDeviceMemory", (unsigned long long)e->lo, (unsigned long long)e->size,
+                            now - e->t_free, (unsigned long long)(full - e->lo));
+                    th++;
+                }
+        }
+        if (!th)
+            fprintf(f, "    -> low 32 bits match no live or freed memory with a known address\n");
+    }
     fprintf(f, "    (frees recorded: %llu total, %u in the last 1 s, %u in the last 5 s)\n",
             (unsigned long long)n, recent1, recent5);
     pthread_mutex_unlock(&g_bc_lock);

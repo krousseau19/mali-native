@@ -123,6 +123,8 @@ check wrapper-vkd3d-defaults '^INFLIGHT=3 TRANSCODE=1 FL=12_0 TEXEL=1 BC=1 RB2=1
 if [ $FAULTS = 1 ]; then
 check fault-report-freed-va 'FREED VkDeviceMemory .*0x10000000. [0-9.]+ s ago' \
       sh -c "n=\$(wc -l < /tmp/mali-compat-fault.log 2>/dev/null || echo 0); $VK MALI_COMPAT_FAULT_REPORT=1 MALI_COMPAT_EMULATE_BC=1 MALI_COMPAT_EXIT_ON_DEVICE_LOST=0 ./freed_va_test; tail -n +\$((n+1)) /tmp/mali-compat-fault.log"
+check fault-report-truncated-va 'TRUNCATED. low 32 bits match LIVE VkDeviceMemory' \
+      sh -c "n=\$(wc -l < /tmp/mali-compat-fault.log 2>/dev/null || echo 0); $VK MALI_COMPAT_FAULT_REPORT=1 MALI_COMPAT_EMULATE_BC=1 MALI_COMPAT_EXIT_ON_DEVICE_LOST=0 ./freed_va_test trunc; tail -n +\$((n+1)) /tmp/mali-compat-fault.log"
 check fault-exit-on-device-lost 'EXIT_ON_DEVICE_LOST -> killing process' \
       $VK MALI_COMPAT_FAULT_REPORT=1 MALI_COMPAT_CLAMP_NOATT=0 MALI_COMPAT_EXIT_ON_DEVICE_LOST=1 NOATT_KEEP_SECONDS=15 ./noatt_test 65536 65536 256
 check fault-no-exit-by-default 'still running after 3 s' \

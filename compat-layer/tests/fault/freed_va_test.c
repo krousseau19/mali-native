@@ -1,6 +1,8 @@
-/* freed_va_test: a shader reads, through its device address, a buffer whose memory was
- * already freed -> GPU TRANSLATION_FAULT. With MALI_COMPAT_FAULT_REPORT=1 the layer's fault
- * report must say "FREED VkDeviceMemory ... s ago" (freed-memory history, 2026-11-28).
+/* freed_va_test [freed|trunc]
+ *   freed (default): a shader reads, through its device address, a buffer whose memory was
+ *     already freed -> TRANSLATION_FAULT; the fault report must say "FREED VkDeviceMemory".
+ *   trunc: the buffer stays alive but the shader gets its address truncated to 32 bits
+ *     -> fault at a low VA; the report must say "TRUNCATED? low 32 bits match LIVE".
  * Deliberate GPU fault: run only with tools/run-tests.sh --with-faults. */
 #include <vulkan/vulkan.h>
 #include <stdio.h>
@@ -14,7 +16,8 @@ static void mkbuf(VkDeviceSize sz,VkBufferUsageFlags u,VkBuffer*b,VkDeviceMemory
   VkMemoryAllocateFlagsInfo fl={.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO,.flags=VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
   VkMemoryAllocateInfo ai={.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,.pNext=&fl,.allocationSize=r.size,.memoryTypeIndex=mt(r.memoryTypeBits,6)};
   CK(vkAllocateMemory(dev,&ai,0,m));CK(vkBindBufferMemory(dev,*b,*m,0));}
-int main(void){
+int main(int argc,char**argv){
+  int trunc=argc>1&&argv[1][0]=='t';
   VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,.apiVersion=VK_API_VERSION_1_3};
   VkInstanceCreateInfo ici={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,.pApplicationInfo=&app};
   VkInstance inst;CK(vkCreateInstance(&ici,0,&inst));uint32_t n=1;VkPhysicalDevice pd;vkEnumeratePhysicalDevices(inst,&n,&pd);vkGetPhysicalDeviceMemoryProperties(pd,&mp);
@@ -29,8 +32,8 @@ int main(void){
   mkbuf(256u<<20,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,&vb,&vm);
   VkBufferDeviceAddressInfo bai={.sType=VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,.buffer=vb};VkDeviceAddress va=vkGetBufferDeviceAddress(dev,&bai);
   mkbuf(4096,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,&db,&dm);
-  vkDestroyBuffer(dev,vb,0);vkFreeMemory(dev,vm,0);
-  printf("victim va=0x%llx freed\n",(unsigned long long)va);fflush(stdout);
+  if(!trunc){vkDestroyBuffer(dev,vb,0);vkFreeMemory(dev,vm,0);}
+  printf("victim va=0x%llx %s\n",(unsigned long long)va,trunc?"kept, address truncated to 32 bits":"freed");fflush(stdout);
   FILE*fp=fopen("read_va.comp.spv","rb");if(!fp){printf("FAIL no spv\n");return 2;}static uint32_t code[65536];size_t sz=fread(code,1,sizeof code,fp);fclose(fp);
   VkShaderModuleCreateInfo smi={.sType=VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,.codeSize=sz,.pCode=code};VkShaderModule sm;CK(vkCreateShaderModule(dev,&smi,0,&sm));
   VkDescriptorSetLayoutBinding bd={0,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,0};
@@ -45,7 +48,7 @@ int main(void){
   VkCommandBufferAllocateInfo cba={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,.commandPool=cp,.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY,.commandBufferCount=1};VkCommandBuffer cb;CK(vkAllocateCommandBuffers(dev,&cba,&cb));
   VkCommandBufferBeginInfo bgi={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};CK(vkBeginCommandBuffer(cb,&bgi));
   vkCmdBindPipeline(cb,VK_PIPELINE_BIND_POINT_COMPUTE,pp);vkCmdBindDescriptorSets(cb,VK_PIPELINE_BIND_POINT_COMPUTE,pl,0,1,&ds,0,0);
-  VkDeviceAddress a=va+0x1000;vkCmdPushConstants(cb,pl,VK_SHADER_STAGE_COMPUTE_BIT,0,8,&a);vkCmdDispatch(cb,16,1,1);CK(vkEndCommandBuffer(cb));
+  VkDeviceAddress a=va+0x1000; if(trunc) a&=0xffffffffull;vkCmdPushConstants(cb,pl,VK_SHADER_STAGE_COMPUTE_BIT,0,8,&a);vkCmdDispatch(cb,16,1,1);CK(vkEndCommandBuffer(cb));
   VkSubmitInfo si={.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO,.commandBufferCount=1,.pCommandBuffers=&cb};CK(vkQueueSubmit(qu,1,&si,0));
   VkResult r=vkQueueWaitIdle(qu);
   printf("RESULT: vkQueueWaitIdle = %d (%s)\n",r,r==VK_ERROR_DEVICE_LOST?"DEVICE_LOST as expected":"no fault?");
