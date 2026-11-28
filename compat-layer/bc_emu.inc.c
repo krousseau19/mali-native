@@ -1931,8 +1931,43 @@ static VKAPI_ATTR VkDeviceAddress VKAPI_CALL compat_vkGetBufferDeviceAddress(VkD
     return va;
 }
 
+/* kbase maps GPU memory at the same address on the CPU (SAME_VA): every GPU allocation
+ * mapped in this process, libmali's internal ones too (descriptor pools, command streams),
+ * shows up in /proc/self/maps as /dev/mali0 with offset == address. */
+static void fault_check_maps(FILE *f, VkDeviceAddress va)
+{
+    FILE *m = fopen("/proc/self/maps", "r");
+    if (!m) return;
+    char line[512];
+    unsigned nmaps = 0, hits = 0;
+    while (fgets(line, sizeof line, m)) {
+        if (!strstr(line, "/dev/mali0")) continue;
+        unsigned long long lo, hi;
+        if (sscanf(line, "%llx-%llx", &lo, &hi) != 2) continue;
+        nmaps++;
+        if (va >= lo && va < hi && hits < 6) {
+            fprintf(f, "    -> inside a mapped /dev/mali0 region [0x%llx, 0x%llx) offset 0x%llx\n", lo, hi, va - lo);
+            hits++;
+        }
+        if (va < (1ull << 32) && hits < 6) {
+            for (unsigned long long full = (lo & ~0xffffffffull) | va; full < hi; full += 1ull << 32)
+                if (full >= lo) {
+                    fprintf(f, "    -> TRUNCATED? low 32 bits match /dev/mali0 region [0x%llx, 0x%llx) (%llu KiB) at 0x%llx, offset 0x%llx\n",
+                            lo, hi, (hi - lo) >> 10, full, full - lo);
+                    hits++;
+                    break;
+                }
+        }
+    }
+    fclose(m);
+    if (!hits)
+        fprintf(f, "    -> no /dev/mali0 mapping of this process contains it%s (%u mappings)\n",
+                va < (1ull << 32) ? " nor its 64-bit extension" : "", nmaps);
+}
+
 static void fault_explain_va(FILE *f, VkDeviceAddress va)
 {
+    fault_check_maps(f, va);
     double now = fr_now();
     pthread_mutex_lock(&g_bc_lock);
     /* live VkDeviceMemory containing it (images included, once a buffer on it gave its address) */
