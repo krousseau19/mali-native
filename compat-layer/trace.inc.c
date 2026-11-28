@@ -63,6 +63,7 @@ typedef struct {
     VkQueue queue;
     double t;
     uint32_t ncb, binds, np;
+    uint64_t empty_after;          /* submits without any pipeline bind that came after this one */
     uint32_t p[TR_MAXP];
 } TSubmit;
 
@@ -72,7 +73,9 @@ static U64Map g_tspv;              /* stage hash -> SpvBlob (copy kept for the d
 static TPipe **g_tbyid;            /* id -> TPipe */
 static uint32_t g_tnext = 1, g_tcap;
 static TSubmit g_tring[TR_RING];
-static uint64_t g_tseq;
+static uint64_t g_tseq;            /* submits kept in the ring (those with pipeline binds) */
+static uint64_t g_tall;            /* every submit seen */
+static double g_tlast_any;         /* time of the latest submit, kept or not */
 static pthread_mutex_t g_tlock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_skip[16];
 static int g_nskip = -1;
@@ -357,11 +360,15 @@ static void trace_submit_cbs(VkQueue queue, uint32_t ncb, const VkCommandBuffer 
     if (!trace_enabled() || !ncb) return;
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     pthread_mutex_lock(&g_tlock);
-    TSubmit *s = &g_tring[g_tseq % TR_RING];
-    s->seq = ++g_tseq;
+    /* Build the record; it is only kept in the ring when the submit binds a
+     * pipeline: vkd3d sends many empty/copy-only submits that would push the real
+     * work out of the ring before the fault is noticed. */
+    static TSubmit scratch;        /* under g_tlock; the oldest kept slot is not overwritten by an empty submit */
+    TSubmit *s = &scratch;
+    s->seq = ++g_tall;
     s->queue = queue;
-    s->t = ts.tv_sec + ts.tv_nsec / 1e9;
-    s->ncb = ncb; s->binds = 0; s->np = 0;
+    s->t = g_tlast_any = ts.tv_sec + ts.tv_nsec / 1e9;
+    s->ncb = ncb; s->binds = 0; s->np = 0; s->empty_after = 0;
     for (uint32_t i = 0; i < ncb; i++) {
         TCb *t = trace_cb(cbs[i], 0);
         if (!t) continue;
@@ -372,6 +379,8 @@ static void trace_submit_cbs(VkQueue queue, uint32_t ncb, const VkCommandBuffer 
             if (!dup) s->p[s->np++] = t->p[j];
         }
     }
+    if (s->binds) g_tring[g_tseq++ % TR_RING] = *s;
+    else if (g_tseq) g_tring[(g_tseq - 1) % TR_RING].empty_after++;
     pthread_mutex_unlock(&g_tlock);
 }
 
@@ -415,14 +424,15 @@ static void trace_dump(void)
     FILE *f = fopen("/tmp/mali-compat-trace.log", "w");
     if (!f) { if (locked) pthread_mutex_unlock(&g_tlock); return; }
     time_t now = time(NULL); struct tm tm; localtime_r(&now, &tm);
-    fprintf(f, "=== %02d:%02d:%02d DEVICE_LOST: last %d submits, most recent first ===\n",
-            tm.tm_hour, tm.tm_min, tm.tm_sec, TR_RING);
+    fprintf(f, "=== %02d:%02d:%02d DEVICE_LOST: last %d submits WITH pipeline binds (of %llu submits in all), most recent first ===\n",
+            tm.tm_hour, tm.tm_min, tm.tm_sec, TR_RING, (unsigned long long)g_tall);
     mkdir("/tmp/mali-trace-spv", 0755);
-    double tlast = g_tseq ? g_tring[(g_tseq - 1) % TR_RING].t : 0;
+    double tlast = g_tlast_any;
     for (uint64_t k = 0; k < TR_RING && k < g_tseq; k++) {
         TSubmit *s = &g_tring[(g_tseq - 1 - k) % TR_RING];
-        fprintf(f, "submit #%llu queue %p  t-%.3f s  cbs %u  binds %u  pipelines %u:\n",
-                (unsigned long long)s->seq, (void *)s->queue, tlast - s->t, s->ncb, s->binds, s->np);
+        fprintf(f, "submit #%llu queue %p  t-%.3f s  cbs %u  binds %u  pipelines %u  (then %llu submits without binds):\n",
+                (unsigned long long)s->seq, (void *)s->queue, tlast - s->t, s->ncb, s->binds, s->np,
+                (unsigned long long)s->empty_after);
         for (uint32_t i = 0; i < s->np; i++) {
             TPipe *tp = s->p[i] < g_tcap ? g_tbyid[s->p[i]] : NULL;
             if (!tp) { fprintf(f, "   #0 (unknown pipeline)\n"); continue; }
