@@ -8,6 +8,9 @@
  *
  * MALI_COMPAT_SKIP_PIPE=<hash>[,<hash>...]: draws/dispatches issued while a
  * pipeline with a matching stage hash is bound are dropped (bisect the culprit).
+ * MALI_COMPAT_SKIP_ARM_FILE=<path>: skipping only while that file exists
+ * (checked every 0.5 s), so the game can be played normally up to the point
+ * where the fault happens, e.g. `touch /tmp/mali-skip-on` before a quest.
  */
 
 typedef struct {
@@ -59,6 +62,31 @@ static int trace_skip_count(void)
         }
     }
     return g_nskip;
+}
+
+/* 1 if skipping is currently armed (no arm file configured = always armed). */
+static int trace_skip_armed(void)
+{
+    static const char *file = (const char *)-1;
+    static double last = -1;
+    static int armed = 1;
+    if (file == (const char *)-1) file = getenv("MALI_COMPAT_SKIP_ARM_FILE");
+    if (!file || !*file) return 1;
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC_COARSE, &ts);
+    double now = ts.tv_sec + ts.tv_nsec / 1e9;
+    if (last < 0 || now - last >= 0.5) {
+        last = now;
+        int a = access(file, F_OK) == 0;
+        static int first = 1;
+        if (a != armed || first) {
+            first = 0;
+            time_t tt = time(NULL); struct tm tm; localtime_r(&tt, &tm);
+            fprintf(stderr, "mali-compat: TRACE %02d:%02d:%02d pipeline skipping %s (%s)\n",
+                    tm.tm_hour, tm.tm_min, tm.tm_sec, a ? "ARMED" : "off", file);
+        }
+        armed = a;
+    }
+    return armed;
 }
 
 static int trace_enabled(void)
@@ -166,7 +194,7 @@ static VKAPI_ATTR void VKAPI_CALL trace_vkCmdBindPipeline(VkCommandBuffer cb, Vk
             }
             if (t->n < t->cap) t->p[t->n++] = id;
         }
-        uint8_t s = tp && tp->skip;
+        uint8_t s = tp && tp->skip && trace_skip_armed();
         if (bp == VK_PIPELINE_BIND_POINT_COMPUTE) t->skip_c = s; else t->skip_g = s;
         if (s) {
             static uint32_t told[64]; static int nt;
