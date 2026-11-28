@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <sys/types.h>
 #include <time.h>
@@ -461,6 +462,7 @@ static void trace_cb_begin(VkCommandBuffer cb);
 static void trace_cb_free(VkCommandBuffer cb);
 static void trace_note_pipeline(VkPipeline pipe, int bp, uint32_t nst, const VkPipelineShaderStageCreateInfo *st);
 #include "defer.inc.c"
+#include "stall.inc.c"
 #include "bc_emu.inc.c"
 static void crashlog_install(void);
 static void pcache_init(DeviceEntry *de);
@@ -3456,7 +3458,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkWaitForFences(VkDevice device, ui
     DeviceEntry *de = get_device_entry(device);
     if (!de || !de->next_WaitForFences)
         return VK_ERROR_INITIALIZATION_FAILED;
+    double st0 = stall_threshold() > 0 ? st_now_ms() : 0;
     VkResult r = de->next_WaitForFences(device, n, f, all, timeout);
+    if (st0) st_wait_done("fences", st0);
     if (r == VK_ERROR_DEVICE_LOST)
         device_lost_hit(de, "vkWaitForFences");
     return r;
@@ -3468,7 +3472,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkWaitSemaphores(VkDevice device, c
     DeviceEntry *de = get_device_entry(device);
     if (!de || !de->next_WaitSemaphores)
         return VK_ERROR_INITIALIZATION_FAILED;
+    double st0 = stall_threshold() > 0 ? st_now_ms() : 0;
     VkResult r = defer_wait_semaphores(de, device, wi, timeout, de->next_WaitSemaphores);
+    if (st0) st_wait_done("semaphores", st0);
     if (r == VK_ERROR_DEVICE_LOST)
         device_lost_hit(de, "vkWaitSemaphores");
     return r;
@@ -3490,7 +3496,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkQueueWaitIdle(VkQueue q)
     DeviceEntry *de = get_device_entry(q);
     if (!de || !de->next_QueueWaitIdle)
         return VK_ERROR_INITIALIZATION_FAILED;
+    double st0 = stall_threshold() > 0 ? st_now_ms() : 0;
     VkResult r = de->next_QueueWaitIdle(q);
+    if (st0) st_wait_done("queue-idle", st0);
     if (r == VK_ERROR_DEVICE_LOST)
         device_lost_hit(de, "vkQueueWaitIdle");
     return r;
@@ -3501,7 +3509,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkDeviceWaitIdle(VkDevice device)
     DeviceEntry *de = get_device_entry(device);
     if (!de || !de->next_DeviceWaitIdle)
         return VK_ERROR_INITIALIZATION_FAILED;
+    double st0 = stall_threshold() > 0 ? st_now_ms() : 0;
     VkResult r = de->next_DeviceWaitIdle(device);
+    if (st0) st_wait_done("device-idle", st0);
     if (r == VK_ERROR_DEVICE_LOST)
         device_lost_hit(de, "vkDeviceWaitIdle");
     return r;
@@ -3513,7 +3523,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkQueueSubmit(
     DeviceEntry *de = get_device_entry(queue);
     if (!de || !de->next_QueueSubmit)
         return VK_ERROR_INITIALIZATION_FAILED;
+    double st0 = stall_threshold() > 0 ? st_now_ms() : 0;
     bc_process_submit(de, submitCount, pSubmits);
+    double st_bc = st0 ? st_now_ms() : 0;
     trace_submit1(queue, submitCount, pSubmits);
 
     int has_cbs = 0;
@@ -3530,9 +3542,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkQueueSubmit(
         if (tr == VK_ERROR_DEVICE_LOST)
             return VK_ERROR_DEVICE_LOST;
     }
+    double st_thr = st0 ? st_now_ms() : 0;
 
     void *snap = has_cbs ? draws_snapshot1(submitCount, pSubmits) : NULL;
     VkResult res = defer_submit1(de, queue, submitCount, pSubmits, fence, de->next_QueueSubmit);
+    if (st0) st_submit_done(has_cbs, st0, st_bc, st_thr);
 
     if (res == VK_SUCCESS && has_cbs) {
         throttle_queue_after_submit(de, queue, qidx, slot, snap);
@@ -3550,7 +3564,9 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkQueueSubmit2(
     DeviceEntry *de = get_device_entry(queue);
     if (!de || !de->next_QueueSubmit2)
         return VK_ERROR_INITIALIZATION_FAILED;
+    double st0 = stall_threshold() > 0 ? st_now_ms() : 0;
     bc_process_submit2(de, submitCount, pSubmits);
+    double st_bc = st0 ? st_now_ms() : 0;
     trace_submit2(queue, submitCount, pSubmits);
 
     int has_cbs = 0;
@@ -3567,9 +3583,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkQueueSubmit2(
         if (tr == VK_ERROR_DEVICE_LOST)
             return VK_ERROR_DEVICE_LOST;
     }
+    double st_thr = st0 ? st_now_ms() : 0;
 
     void *snap = has_cbs ? draws_snapshot2(submitCount, pSubmits) : NULL;
     VkResult res = defer_submit2(de, queue, submitCount, pSubmits, fence, de->next_QueueSubmit2);
+    if (st0) st_submit_done(has_cbs, st0, st_bc, st_thr);
 
     if (res == VK_SUCCESS && has_cbs) {
         throttle_queue_after_submit(de, queue, qidx, slot, snap);
