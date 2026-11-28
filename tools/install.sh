@@ -63,11 +63,12 @@ for c in $COMPS; do
             # mali-dxvk used to be a symlink to mali-vkd3d: replace it by the real script
             [ -L /usr/local/bin/mali-dxvk ] && sudo -n rm -f /usr/local/bin/mali-dxvk
             for f in steam/mali-*; do
-                case "$f" in steam/mali-game-guard.sh|steam/mali-mem-profile.sh) continue ;; esac
+                case "$f" in steam/mali-game-guard.sh|steam/mali-mem-profile.sh|steam/mali-pad-access.sh) continue ;; esac
                 [ -L "$f" ] || inst 755 "$f" /usr/local/bin/
             done
             inst 644 steam/mali-game-guard.sh $I/
             inst 644 steam/mali-mem-profile.sh $I/
+            inst 644 steam/mali-pad-access.sh $I/
             # sommelier-gaming = Chard's sommelier with one patched branch (mouse capture)
             if python3 -I steam/make-sommelier-gaming.py /usr/local/bin/sommelier steam/build/sommelier-gaming; then
                 inst 755 steam/build/sommelier-gaming /usr/local/bin/

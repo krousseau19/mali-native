@@ -11,6 +11,7 @@ if it is missing). `tools/install.sh steam` then installs:
 | `mali-proton` | `/usr/local/bin/` | DX9-11 / OpenGL wrapper through WineD3D + Zink |
 | `mali-game-guard.sh` | `/usr/local/lib/mali-native/` | memory watchdog + kernel settings, sourced by the wrappers |
 | `mali-mem-profile.sh` | `/usr/local/lib/mali-native/` | memory defaults chosen from the machine's RAM (4/8/16 GB) |
+| `mali-pad-access.sh` | `/usr/local/lib/mali-native/` | controller access for Steam Input, started by `test_steam_mali.sh` |
 | `make-sommelier-gaming.py` | -> `/usr/local/bin/sommelier-gaming` | patched copy of Chard's sommelier (mouse capture) |
 
 Used from Chard as is: `/usr/local/bin/sommelier` (built from [shadowed1/chardonnay](https://github.com/shadowed1/chardonnay))
@@ -32,6 +33,15 @@ of Chard's `chard_sommelier.sh` (`--fullscreen-mode=plain --direct-scale --stabl
   1.6.37 that interposes the system libpng (SIGSEGV in `png_create_info_struct`).
 - `WAYLAND_DISPLAY=wayland-0` (sommelier sets an invalid `.`).
 - `MALI_STEAM_DRI3=1`: experimental Xwayland glamor on Zink/libmali, see `../dmabuf-export/`.
+- Controllers: starts `mali-pad-access.sh` for as long as Steam runs (log
+  `/tmp/mali-pad-access.log`, `MALI_STEAM_PAD_ACCESS=0` disables it). Steam Input creates a
+  virtual gamepad through `/dev/uinput` and Wine reads it through `/dev/input/eventN`; on
+  ChromeOS both are 0660 nodes of host groups (258, 222) the chroot user is not in, so Steam
+  logged `Couldn't initialize virtual gamepad: Couldn't open /dev/uinput for writing` and games
+  saw no controller. The script adds an ACL `u:<uid>:rw` on `/dev/uinput` and on each Steam
+  virtual pad as it appears (Steam recreates it at every game launch). `/dev` is the host's
+  devtmpfs: the ACLs are on ChromeOS's nodes and vanish with them (pad removed, reboot).
+  The real controller is read by Steam through hidraw, opened up by Chard's `chard_hidraw`.
 
 **sommelier-gaming**: Chard's sommelier sends the window application id
 `org.chromium.arc.session.1` and overwrites it with `org.chromium.guest_os.termina.xprop.*`

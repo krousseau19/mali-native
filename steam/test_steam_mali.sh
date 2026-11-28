@@ -40,6 +40,15 @@ if [ "${MALI_STEAM_DRI3:-0}" = 1 ]; then
   echo "test_steam_mali: Xwayland glamor on Zink/libmali (DRI3 zero-copy, experimental)" >&2
 fi
 
+# Controllers (Steam Input): Steam creates its virtual gamepad through /dev/uinput and Wine
+# reads it through /dev/input/eventN; both are host nodes of groups the chroot user is not
+# in. mali-pad-access.sh grants this user an ACL on them while Steam runs (it follows this
+# process: exec keeps the PID). MALI_STEAM_PAD_ACCESS=0 disables it.
+PAD_LIB="${MALI_PAD_ACCESS_LIB:-/usr/local/lib/mali-native/mali-pad-access.sh}"
+if [ "${MALI_STEAM_PAD_ACCESS:-1}" = 1 ] && [ -r "$PAD_LIB" ]; then
+  nohup sh "$PAD_LIB" --while $$ > /tmp/mali-pad-access.log 2>&1 &
+fi
+
 exec env "${XWL_ENV[@]}" "$SOMMELIER_BIN" \
   -X \
   "${XWL_ARGS[@]}" \
