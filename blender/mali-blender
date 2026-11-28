@@ -1,12 +1,12 @@
 #!/bin/sh
 # Blender on the native Mali GPU.
 #   mali-blender [--opengl|--vulkan] [blender args...]
-#   --opengl (default): Blender's OpenGL backend on Mesa Zink -> libmali Vulkan (mali-gl)
-#   --vulkan          : Blender's Vulkan backend directly on libmali (mali-vk)
+#   --opengl          : Blender's OpenGL backend on Mesa Zink -> libmali Vulkan (mali-gl)
+#   --vulkan (default): Blender's Vulkan backend directly on libmali (mali-vk)
 # MALI_BLENDER_BIN overrides the binary (default /opt/blender/blender, built by
-# blender/build-blender.sh); MALI_BLENDER_BACKEND=vulkan changes the default.
+# blender/build-blender.sh); MALI_BLENDER_BACKEND=opengl changes the default (GL currently fails: EGL_BAD_MATCH on Zink).
 BLENDER="${MALI_BLENDER_BIN:-/opt/blender/blender}"
-MODE="${MALI_BLENDER_BACKEND:-opengl}"
+MODE="${MALI_BLENDER_BACKEND:-vulkan}"
 case "${1:-}" in
     --vulkan) MODE=vulkan; shift ;;
     --opengl) MODE=opengl; shift ;;

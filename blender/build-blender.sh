@@ -19,6 +19,9 @@ if [ ! -d "$SRC/.git" ]; then
     # Comparator arguments must be const for oneTBB parallel_sort (same patch as Arch's PKGBUILD)
     curl -sL https://github.com/blender/blender/commit/af82c3ca2d0f94978bc8b4178c623fbed9767068.patch \
         | (cd "$SRC" && patch -Np1)
+    # Blender disables every implicit Vulkan layer except Khronos/AMD/Intel/NV/Mesa ones:
+    # allow the Arm WSI layer (libmali has no WSI) and mali_compat.
+    (cd "$SRC" && patch -Np1 -i "$HERE/blender-mali-vk-layers.patch")
     (cd "$SRC" && git lfs install --local && git lfs pull)
 fi
 # Release preset with the options it FORCEs ON but we cannot have.
@@ -41,4 +44,4 @@ cmake -S "$SRC" -B "$BUILD" -G Ninja -C "$PRESET" \
 nice -n 10 ninja -C "$BUILD" -j"${JOBS:-6}"
 sudo ninja -C "$BUILD" install
 sudo install -m 755 "$HERE/mali-blender" /usr/local/bin/mali-blender
-echo "OK: /opt/blender/blender, launcher /usr/local/bin/mali-blender [--opengl|--vulkan]"
+echo "OK: /opt/blender/blender, launcher /usr/local/bin/mali-blender [--vulkan (default)|--opengl]"
