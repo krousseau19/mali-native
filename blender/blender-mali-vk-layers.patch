@@ -1,0 +1,16 @@
+diff --git a/source/blender/gpu/vulkan/vk_backend.cc b/source/blender/gpu/vulkan/vk_backend.cc
+index 455a46d2..7f3fffe4 100644
+--- a/source/blender/gpu/vulkan/vk_backend.cc
++++ b/source/blender/gpu/vulkan/vk_backend.cc
+@@ -216,6 +216,11 @@ static void vk_restrict_loader_layers()
+   allowed_layers << ",VK_LAYER_INTEL_*";
+   allowed_layers << ",VK_LAYER_NV_*";
+   allowed_layers << ",VK_LAYER_MESA_*";
++  /* ChromeOS Mali (libmali has no WSI): surfaces come from the implicit Arm WSI layer and
++   * driver fixes from VK_LAYER_mali_compat / VK_LAYER_MALI_dmabuf_export (mali-native). */
++  allowed_layers << ",VK_LAYER_window_system_integration";
++  allowed_layers << ",VK_LAYER_mali_compat";
++  allowed_layers << ",VK_LAYER_MALI_*";
+   if (bool(G.debug & G_DEBUG_GPU)) {
+     allowed_layers << ",VK_LAYER_LUNARG_*";
+     allowed_layers << ",VK_LAYER_RENDERDOC_*";
