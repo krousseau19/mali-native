@@ -18,7 +18,7 @@ if [ "$#" -eq 0 ]; then
     echo "  mali-vk vulkaninfo --summary" >&2
     echo "  mali-vk vkcube --wsi wayland" >&2
     echo "  mali-vk vkcube --wsi xcb" >&2
-    echo "  mali-vk /usr/local/opt/Geekbench-6.7.1-LinuxARMPreview/geekbench6 --gpu Vulkan" >&2
+    echo "  mali-vk /usr/local/opt/Geekbench-7.1.0-LinuxARMPreview/geekbench7 --gpu Vulkan" >&2
     exit 2
 fi
 
