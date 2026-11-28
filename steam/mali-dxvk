@@ -39,6 +39,13 @@ export MALI_COMPAT_EMULATE_BC=1
 # Retrowave load stalls 100-450 ms -> 35-107 ms) at the cost of ~4x texture memory.
 # Texture-heavy games (Skyrim SE): MALI_COMPAT_BC_TRANSCODE=1 in the launch options.
 export MALI_COMPAT_BC_TRANSCODE="${MALI_COMPAT_BC_TRANSCODE:-0}"
+# DXVK requires robustBufferAccess2/robustImageAccess2 (VK_EXT_robustness2; libmali: no):
+# without them dxgi lists no adapter and the game crashes at start (null read in dxgi).
+# Faked; vkCreateDevice enables core robustBufferAccess instead.
+export MALI_COMPAT_FAKE_ROBUSTNESS2=1
+# Render passes without any attachment (D3D11 UAV-only rendering) with a huge render
+# area -> libmali tiler OoM / DEVICE_LOST: clamped (no cost when it never happens).
+export MALI_COMPAT_CLAMP_NOATT="${MALI_COMPAT_CLAMP_NOATT:-1}"
 # DXVK's dxgi.dll requires shaderClip/CullDistance to list the Mali adapter: faked,
 # and libmali crashes compiling SPIR-V ClipDistance: emulated (varying + discard).
 export MALI_COMPAT_FAKE_CLIPCULL=1

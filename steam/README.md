@@ -80,8 +80,9 @@ settings), with these differences:
 - `BC_TRANSCODE=0`: BC textures are decompressed (several times faster than the ETC2
   transcoder, Retrowave load stalls 100-450 ms -> 35-107 ms) but use ~4x the memory.
   Texture-heavy games (Skyrim SE): `MALI_COMPAT_BC_TRANSCODE=1 mali-dxvk %command%`.
-- None of the vkd3d-proton workarounds (`VKD3D_FEATURE_LEVEL`, `FAKE_TEXEL_ALIGN`,
-  `FAKE_ROBUSTNESS2`, `CLAMP_NOATT`, `INIT_DESCRIPTORS`).
+- None of the vkd3d-proton-only workarounds (`VKD3D_FEATURE_LEVEL`, `FAKE_TEXEL_ALIGN`,
+  `INIT_DESCRIPTORS`). Kept: `FAKE_ROBUSTNESS2` (DXVK requires robustBufferAccess2 too:
+  without it dxgi finds no adapter and the game crashes at start) and `CLAMP_NOATT`.
 - Log: `/tmp/mali-dxvk-<AppID>.log` (+ `.mem`, `.wmark`, `*.prev`).
 - Frame-time spikes: `MALI_COMPAT_STALL_MS=15 mali-dxvk %command%` logs each long frame with
   the time spent in the layer / waiting for the GPU / elsewhere. With vsync at 60 Hz, a GPU
