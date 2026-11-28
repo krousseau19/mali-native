@@ -105,10 +105,12 @@ check guard-vkd3d-psi-kill 'WATCHDOG: memory pressure PSI' sh -c "SteamGameId=t1
 check guard-vkd3d-restore  'restored to 10$|restored to [0-9]+$' sh -c "SteamGameId=t2 MALI_VKD3D_LOG=$W/g2.log $GUARD sh $(WRAP mali-vkd3d) sh -c 'sleep 3 & wait'; sleep 3; cat $W/g2.log.wmark"
 check guard-proton-psi-nosysctl '^SYSCTL-UNCHANGED.*WATCHDOG' sh -c "a=\$(cat /proc/sys/vm/min_free_kbytes); SteamGameId=t3 MALI_PROTON_LOG=$W/g3.log MALI_VKD3D_PSI_FILE=$W/psi-high $GUARD sh $(WRAP mali-proton) sh -c 'cat /proc/sys/vm/min_free_kbytes > $W/g3.during; sleep 15 & wait'; sleep 2; [ \"\$(cat $W/g3.during)\" = \"\$a\" ] && printf 'SYSCTL-UNCHANGED '; cat $W/g3.log.wmark | tr '\\n' ' '"
 # memory profiles: simulated RAM sizes; 16 GB must keep the reference values
+# (.wmark joined on one line: a 'watermarks ... compensates' line may come first,
+#  depending on the machine's current free memory)
 for p in "15372 large 4096 1200" "7680 medium 2048 800" "3800 small 1024 500"; do
     set -- $p
     check "mem-profile-$2" "HEAP=$3 DXVK=dxgi.maxDeviceMemory = $3 .*profile $2 \\(heap $3 MiB, watchdog floor $4 MiB" \
-        sh -c "SteamGameId=p$1 MALI_MEM_TOTAL_MB=$1 MALI_VKD3D_LOG=$W/p$1.log MALI_VKD3D_WATERMARK=0 MALI_VKD3D_MIN_FREE_KB=0 $GUARD sh $(WRAP mali-vkd3d) sh -c 'printf \"HEAP=\$MALI_COMPAT_HEAP_SIZE_MB DXVK=\$DXVK_CONFIG \"; sleep 2 & wait'; sleep 1; cat $W/p$1.log.wmark"
+        sh -c "SteamGameId=p$1 MALI_MEM_TOTAL_MB=$1 MALI_VKD3D_LOG=$W/p$1.log MALI_VKD3D_WATERMARK=0 MALI_VKD3D_MIN_FREE_KB=0 $GUARD sh $(WRAP mali-vkd3d) sh -c 'printf \"HEAP=\$MALI_COMPAT_HEAP_SIZE_MB DXVK=\$DXVK_CONFIG \"; sleep 2 & wait'; sleep 1; cat $W/p$1.log.wmark | tr '\\n' ' '"
 done
 if [ $FAULTS = 1 ]; then
 check fault-exit-on-device-lost 'EXIT_ON_DEVICE_LOST -> killing process' \
