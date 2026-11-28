@@ -291,16 +291,6 @@ typedef struct {
     PFN_vkUpdateDescriptorSets next_UpdateDescriptorSets;
     PFN_vkCmdPushDescriptorSetKHR next_CmdPushDescriptorSetKHR;
     PFN_vkCmdPushDescriptorSet2 next_CmdPushDescriptorSet2;
-    PFN_vkCmdBindDescriptorSets next_CmdBindDescriptorSets;
-    PFN_vkCmdBindPipeline rb_next_CmdBindPipeline;
-    PFN_vkCmdBindDescriptorSets rb_next_CmdBindDescriptorSets;
-    PFN_vkCmdPushConstants rb_next_CmdPushConstants;
-    PFN_vkCmdDispatch rb_next_CmdDispatch;
-    PFN_vkCmdDispatchIndirect rb_next_CmdDispatchIndirect;
-    PFN_vkCmdDispatchBase rb_next_CmdDispatchBase;
-    PFN_vkCmdBindDescriptorSets2 next_CmdBindDescriptorSets2;
-    PFN_vkCmdPushConstants next_CmdPushConstants;
-    PFN_vkCmdPushConstants2 next_CmdPushConstants2;
     PFN_vkCreateDescriptorUpdateTemplate next_CreateDescriptorUpdateTemplate;
     PFN_vkDestroyDescriptorUpdateTemplate next_DestroyDescriptorUpdateTemplate;
     PFN_vkUpdateDescriptorSetWithTemplate next_UpdateDescriptorSetWithTemplate;
@@ -473,11 +463,7 @@ static void trace_cb_free(VkCommandBuffer cb);
 static void trace_note_pipeline(VkPipeline pipe, int bp, uint32_t nst, const VkPipelineShaderStageCreateInfo *st);
 #include "defer.inc.c"
 #include "stall.inc.c"
-#include "m6.inc.c"
-static void rebind_cb_begin(VkCommandBuffer cb);
-static void rebind_cb_free(VkCommandBuffer cb);
 #include "bc_emu.inc.c"
-#include "rebind.inc.c"
 static void crashlog_install(void);
 static void pcache_init(DeviceEntry *de);
 static void pcache_save(DeviceEntry *de, const char *why);
@@ -1757,22 +1743,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateDevice(
                 (PFN_vkUpdateDescriptorSets)next_gdpa(*pDevice, "vkUpdateDescriptorSets");
             slot->next_CmdPushDescriptorSetKHR =
                 (PFN_vkCmdPushDescriptorSetKHR)next_gdpa(*pDevice, "vkCmdPushDescriptorSetKHR");
-            slot->next_CmdBindDescriptorSets = (PFN_vkCmdBindDescriptorSets)next_gdpa(*pDevice, "vkCmdBindDescriptorSets");
-            slot->rb_next_CmdBindPipeline = (PFN_vkCmdBindPipeline)next_gdpa(*pDevice, "vkCmdBindPipeline");
-            slot->rb_next_CmdBindDescriptorSets = slot->next_CmdBindDescriptorSets;
-            slot->rb_next_CmdPushConstants = (PFN_vkCmdPushConstants)next_gdpa(*pDevice, "vkCmdPushConstants");
-            slot->rb_next_CmdDispatch = (PFN_vkCmdDispatch)next_gdpa(*pDevice, "vkCmdDispatch");
-            slot->rb_next_CmdDispatchIndirect = (PFN_vkCmdDispatchIndirect)next_gdpa(*pDevice, "vkCmdDispatchIndirect");
-            slot->rb_next_CmdDispatchBase = (PFN_vkCmdDispatchBase)next_gdpa(*pDevice, "vkCmdDispatchBase");
-            if (!slot->rb_next_CmdDispatchBase)
-                slot->rb_next_CmdDispatchBase = (PFN_vkCmdDispatchBase)next_gdpa(*pDevice, "vkCmdDispatchBaseKHR");
-            slot->next_CmdBindDescriptorSets2 = (PFN_vkCmdBindDescriptorSets2)next_gdpa(*pDevice, "vkCmdBindDescriptorSets2");
-            if (!slot->next_CmdBindDescriptorSets2)
-                slot->next_CmdBindDescriptorSets2 = (PFN_vkCmdBindDescriptorSets2)next_gdpa(*pDevice, "vkCmdBindDescriptorSets2KHR");
-            slot->next_CmdPushConstants = (PFN_vkCmdPushConstants)next_gdpa(*pDevice, "vkCmdPushConstants");
-            slot->next_CmdPushConstants2 = (PFN_vkCmdPushConstants2)next_gdpa(*pDevice, "vkCmdPushConstants2");
-            if (!slot->next_CmdPushConstants2)
-                slot->next_CmdPushConstants2 = (PFN_vkCmdPushConstants2)next_gdpa(*pDevice, "vkCmdPushConstants2KHR");
             slot->next_CmdPushDescriptorSet2 =
                 (PFN_vkCmdPushDescriptorSet2)next_gdpa(*pDevice, "vkCmdPushDescriptorSet2");
             if (!slot->next_CmdPushDescriptorSet2)
@@ -3629,36 +3599,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkQueueSubmit2(
     return res;
 }
 
-/* ---- MALI_COMPAT_KEEP_BUFFER_VIEWS=1: never destroy VkBufferViews ----
- * On Mali (Valhall) a texel-buffer descriptor in a descriptor set refers to memory owned
- * by the VkBufferView. D3D12 descriptors are plain copies: vkd3d-proton may destroy a view
- * while some descriptor heap slot still names it, and a shader reading that slot (even
- * out of bounds, relying on robustness) makes the Attribute Descriptor Cache fetch freed
- * memory (MH Rise: compute 99f068acdb903b6e, ADC TRANSLATION_FAULT at a low VA).
- * Diagnostic / workaround: leak the views (counted in the log). */
-static int keep_bviews_enabled(void)
-{
-    static int v = -1;
-    if (v < 0) {
-        const char *e = getenv("MALI_COMPAT_KEEP_BUFFER_VIEWS");
-        v = e && e[0] == '1';
-        if (v) fprintf(stderr, "mali-compat: VkBufferViews are never destroyed (MALI_COMPAT_KEEP_BUFFER_VIEWS=1)\n");
-    }
-    return v;
-}
-
-static VKAPI_ATTR void VKAPI_CALL compat_vkDestroyBufferView_keep(VkDevice device, VkBufferView view,
-                                                                  const VkAllocationCallbacks *alloc)
-{
-    (void)device; (void)alloc;
-    static uint64_t kept;
-    if (!view) return;
-    uint64_t n = __atomic_add_fetch(&kept, 1, __ATOMIC_RELAXED);
-    if ((n & (n - 1)) == 0)       /* log at 1, 2, 4, 8, ... */
-        fprintf(stderr, "mali-compat: KEEP_BUFFER_VIEWS: %llu vkDestroyBufferView calls skipped\n",
-                (unsigned long long)n);
-}
-
 /* ---- GetProcAddr intercepts ---- */
 
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL compat_GetDeviceProcAddr(
@@ -3761,18 +3701,6 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL compat_GetDeviceProcAddr(
         if (strcmp(pName, "vkDestroyShaderModule") == 0)
             return de->next_DestroyShaderModule ? (PFN_vkVoidFunction)compat_vkDestroyShaderModule : NULL;
     }
-    {
-        PFN_vkVoidFunction rb = rebind_device_proc(de, pName);
-        if (rb)
-            return rb;
-    }
-    {
-        PFN_vkVoidFunction m6 = m6_device_proc(de, pName);
-        if (m6)
-            return m6;
-    }
-    if (keep_bviews_enabled() && strcmp(pName, "vkDestroyBufferView") == 0)
-        return (PFN_vkVoidFunction)compat_vkDestroyBufferView_keep;
     {
         PFN_vkVoidFunction trf = trace_device_proc(de, pName);
         if (trf)

@@ -24,37 +24,7 @@ typedef struct {
     uint32_t *p;       /* pipeline ids, in bind order (consecutive duplicates folded) */
     uint32_t n, cap;
     uint8_t skip_g, skip_c;
-    /* MALI_COMPAT_TRACE_WATCH: compute bind-point state */
-    TPipe *cpipe;
-    VkDescriptorSet cset[8];
-    VkPipelineLayout clay[8];
-    uint32_t pc[16];
-    uint64_t pcmask;   /* bytes of pc[] ever written (bit per 4-byte word) */
 } TCb;
-
-/* MALI_COMPAT_TRACE_WATCH=<stage hash>: every dispatch of that compute pipeline records
- * the descriptor sets bound at the compute bind point and its push constants; the last
- * 64 records are dumped with the trace on DEVICE_LOST. */
-typedef struct {
-    double t; VkCommandBuffer cb; uint32_t pid, gx, gy, gz; int indirect;
-    VkDescriptorSet set[8]; VkPipelineLayout lay[8]; uint32_t pc[16]; uint64_t pcmask;
-} TWatch;
-#define TW_RING 64
-static TWatch g_wring[TW_RING];
-static uint64_t g_wn, g_wmissing;
-static uint64_t g_watch_hash;
-static int watch_enabled(void)
-{
-    static int v = -1;
-    if (v < 0) {
-        const char *e = getenv("MALI_COMPAT_TRACE_WATCH");
-        g_watch_hash = e ? strtoull(e, NULL, 16) : 0;
-        v = g_watch_hash != 0;
-        if (v) fprintf(stderr, "mali-compat: TRACE watching dispatches of compute stage %016llx\n",
-                       (unsigned long long)g_watch_hash);
-    }
-    return v;
-}
 
 #define TR_RING 24
 #define TR_MAXP 512
@@ -197,8 +167,7 @@ static void trace_cb_begin(VkCommandBuffer cb)
     if (!trace_enabled()) return;
     pthread_mutex_lock(&g_tlock);
     TCb *t = trace_cb(cb, 0);
-    if (t) { t->n = 0; t->skip_g = t->skip_c = 0; t->cpipe = NULL; memset(t->cset, 0, sizeof t->cset);
-             memset(t->clay, 0, sizeof t->clay); memset(t->pc, 0, sizeof t->pc); t->pcmask = 0; }
+    if (t) { t->n = 0; t->skip_g = t->skip_c = 0; }
     pthread_mutex_unlock(&g_tlock);
 }
 
@@ -229,7 +198,7 @@ static VKAPI_ATTR void VKAPI_CALL trace_vkCmdBindPipeline(VkCommandBuffer cb, Vk
             if (t->n < t->cap) t->p[t->n++] = id;
         }
         uint8_t s = tp && tp->skip && trace_skip_armed();
-        if (bp == VK_PIPELINE_BIND_POINT_COMPUTE) { t->skip_c = s; t->cpipe = tp; } else t->skip_g = s;
+        if (bp == VK_PIPELINE_BIND_POINT_COMPUTE) t->skip_c = s; else t->skip_g = s;
         if (s) {
             static uint32_t told[64]; static int nt;
             int seen = 0;
@@ -251,63 +220,6 @@ static int trace_skipping(VkCommandBuffer cb, int compute)
     int s = t && (compute ? t->skip_c : t->skip_g);
     pthread_mutex_unlock(&g_tlock);
     return s;
-}
-
-static void watch_dispatch(VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z, int indirect)
-{
-    if (!watch_enabled()) return;
-    pthread_mutex_lock(&g_tlock);
-    TCb *t = trace_cb(cb, 0);
-    TPipe *tp = t ? t->cpipe : NULL;
-    int match = 0;
-    for (int i = 0; tp && i < tp->n; i++) if (tp->h[i] == g_watch_hash) match = 1;
-    if (match) {
-        TWatch *w = &g_wring[g_wn++ % TW_RING];
-        struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-        w->t = ts.tv_sec + ts.tv_nsec / 1e9; w->cb = cb; w->pid = tp->id;
-        w->gx = x; w->gy = y; w->gz = z; w->indirect = indirect;
-        memcpy(w->set, t->cset, sizeof w->set); memcpy(w->lay, t->clay, sizeof w->lay);
-        memcpy(w->pc, t->pc, sizeof w->pc); w->pcmask = t->pcmask;
-        if (!t->cset[1] || !t->cset[2] || !t->cset[4]) {
-            if ((g_wmissing++ & 255) == 0)
-                fprintf(stderr, "mali-compat: TRACE WATCH dispatch with a missing set: set1=%p set2=%p set4=%p (%llu so far)\n",
-                        (void *)t->cset[1], (void *)t->cset[2], (void *)t->cset[4], (unsigned long long)g_wmissing);
-        }
-    }
-    pthread_mutex_unlock(&g_tlock);
-}
-
-static VKAPI_ATTR void VKAPI_CALL trace_vkCmdBindDescriptorSets(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout lay,
-                                                                 uint32_t first, uint32_t n, const VkDescriptorSet *sets,
-                                                                 uint32_t ndyn, const uint32_t *dyn)
-{
-    DeviceEntry *de = get_device_entry(cb);
-    if (!de) return;
-    if (bp == VK_PIPELINE_BIND_POINT_COMPUTE) {
-        pthread_mutex_lock(&g_tlock);
-        TCb *t = trace_cb(cb, 1);
-        for (uint32_t i = 0; t && i < n && first + i < 8; i++) { t->cset[first + i] = sets[i]; t->clay[first + i] = lay; }
-        pthread_mutex_unlock(&g_tlock);
-    }
-    de->next_CmdBindDescriptorSets(cb, bp, lay, first, n, sets, ndyn, dyn);
-}
-
-static VKAPI_ATTR void VKAPI_CALL trace_vkCmdPushConstants(VkCommandBuffer cb, VkPipelineLayout lay, VkShaderStageFlags st,
-                                                            uint32_t off, uint32_t size, const void *v)
-{
-    DeviceEntry *de = get_device_entry(cb);
-    if (!de) return;
-    if (st & VK_SHADER_STAGE_COMPUTE_BIT) {
-        pthread_mutex_lock(&g_tlock);
-        TCb *t = trace_cb(cb, 1);
-        if (t && off < sizeof t->pc) {
-            uint32_t sz = size < sizeof t->pc - off ? size : (uint32_t)(sizeof t->pc - off);
-            memcpy((uint8_t *)t->pc + off, v, sz);
-            for (uint32_t w = off / 4; w < (off + sz + 3) / 4 && w < 16; w++) t->pcmask |= 1ull << w;
-        }
-        pthread_mutex_unlock(&g_tlock);
-    }
-    de->next_CmdPushConstants(cb, lay, st, off, size, v);
 }
 
 static VKAPI_ATTR void VKAPI_CALL trace_vkCmdDraw(VkCommandBuffer cb, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
@@ -345,13 +257,11 @@ static VKAPI_ATTR void VKAPI_CALL trace_vkCmdDrawIndexedIndirectCount(VkCommandB
 static VKAPI_ATTR void VKAPI_CALL trace_vkCmdDispatch(VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z)
 {
     DeviceEntry *de = get_device_entry(cb);
-    watch_dispatch(cb, x, y, z, 0);
     if (de && !trace_skipping(cb, 1)) de->next_CmdDispatch(cb, x, y, z);
 }
 static VKAPI_ATTR void VKAPI_CALL trace_vkCmdDispatchIndirect(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o)
 {
     DeviceEntry *de = get_device_entry(cb);
-    watch_dispatch(cb, 0, 0, 0, 1);
     if (de && !trace_skipping(cb, 1)) de->next_CmdDispatchIndirect(cb, b, o);
 }
 
@@ -452,19 +362,6 @@ static void trace_dump(void)
             fprintf(f, "\n");
         }
     }
-    if (watch_enabled()) {
-        fprintf(f, "=== WATCH %016llx: %llu dispatches recorded, %llu with set 1/2/4 missing; last %d, most recent first ===\n",
-                (unsigned long long)g_watch_hash, (unsigned long long)g_wn, (unsigned long long)g_wmissing, TW_RING);
-        for (uint64_t k = 0; k < TW_RING && k < g_wn; k++) {
-            TWatch *w = &g_wring[(g_wn - 1 - k) % TW_RING];
-            fprintf(f, "t-%.3f cb=%p pipe#%u %s %u,%u,%u sets:", tlast - w->t, (void *)w->cb, w->pid,
-                    w->indirect ? "indirect" : "dispatch", w->gx, w->gy, w->gz);
-            for (int i = 0; i < 8; i++) if (w->set[i]) fprintf(f, " %d=%p(lay %p)", i, (void *)w->set[i], (void *)w->lay[i]);
-            fprintf(f, " | pc(mask %llx):", (unsigned long long)w->pcmask);
-            for (int i = 0; i < 4; i++) fprintf(f, " %08x", w->pc[i]);
-            fprintf(f, "\n");
-        }
-    }
     fflush(f);
     fsync(fileno(f));
     fclose(f);
@@ -479,11 +376,7 @@ static PFN_vkVoidFunction trace_device_proc(DeviceEntry *de, const char *pName)
     if (!trace_enabled() || strncmp(pName, "vkCmd", 5) != 0)
         return NULL;
     TR_PROC("vkCmdBindPipeline", next_CmdBindPipeline, trace_vkCmdBindPipeline);
-    if (watch_enabled()) {
-        TR_PROC("vkCmdBindDescriptorSets", next_CmdBindDescriptorSets, trace_vkCmdBindDescriptorSets);
-        TR_PROC("vkCmdPushConstants", next_CmdPushConstants, trace_vkCmdPushConstants);
-    }
-    if (trace_skip_count() > 0 || watch_enabled()) {
+    if (trace_skip_count() > 0) {
         TR_PROC("vkCmdDraw", next_CmdDraw, trace_vkCmdDraw);
         TR_PROC("vkCmdDrawIndexed", next_CmdDrawIndexed, trace_vkCmdDrawIndexed);
         TR_PROC("vkCmdDrawIndirect", next_CmdDrawIndirect, trace_vkCmdDrawIndirect);
