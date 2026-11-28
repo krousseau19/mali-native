@@ -150,7 +150,7 @@ launch options (Steam > game > Properties > Launch options):
 |---|---|---|
 | Native Vulkan (Linux or Windows) | *(empty)* | libmali directly |
 | DirectX 12 | `mali-vkd3d %command%` | vkd3d-proton |
-| DirectX 9/10/11 | `mali-dxvk %command%` | DXVK (often faster; experimental) |
+| DirectX 9/10/11 | `mali-dxvk %command%` | DXVK (often faster) |
 | DirectX 9/10/11, OpenGL | `mali-proton %command%` | WineD3D -> Zink (most compatible) |
 | Fallback (old behaviour) | `PROTON_USE_WINED3D=1 %command%` | virgl |
 
@@ -182,10 +182,12 @@ Set them before the command or in the Steam launch options (`VAR=value mali-vkd3
 | `MALI_COMPAT_EXIT_ON_DEVICE_LOST=1` | kill the process 3 s after a GPU fault (default in game wrappers) |
 | `MALI_COMPAT_HEAP_SIZE_MB=N` | VRAM size reported to games (`mali-vkd3d`: 4096 / 2048 / 1024 on 16 / 8 / 4 GB machines) |
 | `MALI_MEM_PROFILE=small\|medium\|large` | force the memory profile (default: from the RAM size, see `steam/README.md`) |
-| `MALI_COMPAT_BC_TRANSCODE=0` | BC textures decompressed instead of transcoded to ETC2 (more memory) |
+| `MALI_COMPAT_BC_TRANSCODE=0` | with `mali-vkd3d`: BC textures decompressed instead of transcoded to ETC2 (more memory) |
 | `MALI_VKD3D_PSI_FULL=0` | disable the memory-pressure watchdog |
 | `MALI_STEAM_DRI3=1 ~/test_steam_mali.sh` | experimental DRI3 zero-copy for X11 games (`dmabuf-export/README.md`) |
 | `DXVK_HUD=fps,frametimes` | DXVK overlay (with `mali-dxvk`) |
+| `MALI_COMPAT_BC_TRANSCODE=1` | with `mali-dxvk`: BC textures transcoded to ETC2 (4x less memory, slower loading; for texture-heavy games) |
+| `MALI_COMPAT_STALL_MS=15` | log frame-time spikes and where the time went |
 | `MALI_COMPAT_FAKE_MULTIVIEWPORT=0` | report the real viewport limit (1) instead of 16 (set by `mali-blender`) |
 
 Full lists: `compat-layer/README.md` (layer), `wsi/README.md` (WSI), `steam/README.md` (wrappers).

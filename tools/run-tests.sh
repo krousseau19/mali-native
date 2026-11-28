@@ -112,6 +112,12 @@ for p in "15372 large 4096 1200" "7680 medium 2048 800" "3800 small 1024 500"; d
     check "mem-profile-$2" "HEAP=$3 DXVK=dxgi.maxDeviceMemory = $3 .*profile $2 \\(heap $3 MiB, watchdog floor $4 MiB" \
         sh -c "SteamGameId=p$1 MALI_MEM_TOTAL_MB=$1 MALI_VKD3D_LOG=$W/p$1.log MALI_VKD3D_WATERMARK=0 MALI_VKD3D_MIN_FREE_KB=0 $GUARD sh $(WRAP mali-vkd3d) sh -c 'printf \"HEAP=\$MALI_COMPAT_HEAP_SIZE_MB DXVK=\$DXVK_CONFIG \"; sleep 2 & wait'; sleep 1; cat $W/p$1.log.wmark | tr '\\n' ' '"
 done
+# separate wrappers: DX9-11 (mali-dxvk) and DX12 (mali-vkd3d) keep their own defaults
+SHOWENV='printf "INFLIGHT=$MALI_COMPAT_MAX_INFLIGHT TRANSCODE=$MALI_COMPAT_BC_TRANSCODE FL=$VKD3D_FEATURE_LEVEL TEXEL=$MALI_COMPAT_FAKE_TEXEL_ALIGN BC=$MALI_COMPAT_EMULATE_BC HEAP=$MALI_COMPAT_HEAP_SIZE_MB WINED3D=${PROTON_USE_WINED3D:-0} "'
+check wrapper-dxvk-defaults '^INFLIGHT=0 TRANSCODE=0 FL= TEXEL= BC=1 HEAP=4096 WINED3D=0 .*profile large' \
+    sh -c "SteamGameId=w1 MALI_MEM_TOTAL_MB=15372 MALI_DXVK_LOG=$W/w1.log MALI_VKD3D_WATERMARK=0 MALI_VKD3D_MIN_FREE_KB=0 PROTON_USE_WINED3D=1 $GUARD sh $(WRAP mali-dxvk) sh -c '$SHOWENV; sleep 2 & wait'; sleep 1; cat $W/w1.log.wmark | tr '\\n' ' '"
+check wrapper-vkd3d-defaults '^INFLIGHT=3 TRANSCODE=1 FL=12_0 TEXEL=1 BC=1 HEAP=4096 WINED3D=0 .*profile large' \
+    sh -c "SteamGameId=w2 MALI_MEM_TOTAL_MB=15372 MALI_VKD3D_LOG=$W/w2.log MALI_VKD3D_WATERMARK=0 MALI_VKD3D_MIN_FREE_KB=0 $GUARD sh $(WRAP mali-vkd3d) sh -c '$SHOWENV; sleep 2 & wait'; sleep 1; cat $W/w2.log.wmark | tr '\\n' ' '"
 if [ $FAULTS = 1 ]; then
 check fault-exit-on-device-lost 'EXIT_ON_DEVICE_LOST -> killing process' \
       $VK MALI_COMPAT_FAULT_REPORT=1 MALI_COMPAT_CLAMP_NOATT=0 MALI_COMPAT_EXIT_ON_DEVICE_LOST=1 NOATT_KEEP_SECONDS=15 ./noatt_test 65536 65536 256

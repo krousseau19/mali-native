@@ -6,7 +6,8 @@ if it is missing). `tools/install.sh steam` then installs:
 | File | Installed to | Role |
 |---|---|---|
 | `test_steam_mali.sh` | `~/test_steam_mali.sh` | Steam launcher with the native Mali Vulkan stack |
-| `mali-vkd3d` (+ `mali-dxvk` symlink) | `/usr/local/bin/` | DX12 (vkd3d-proton) / DX9-11 (DXVK) wrapper |
+| `mali-vkd3d` | `/usr/local/bin/` | DX12 wrapper (vkd3d-proton) |
+| `mali-dxvk` | `/usr/local/bin/` | DX9-11 wrapper (DXVK) |
 | `mali-proton` | `/usr/local/bin/` | DX9-11 / OpenGL wrapper through WineD3D + Zink |
 | `mali-game-guard.sh` | `/usr/local/lib/mali-native/` | memory watchdog + kernel settings, sourced by the wrappers |
 | `mali-mem-profile.sh` | `/usr/local/lib/mali-native/` | memory defaults chosen from the machine's RAM (4/8/16 GB) |
@@ -49,7 +50,7 @@ symbol (sommelier is not stripped) and refuses to patch an unexpected layout. Al
 
 Variables go before the wrapper: `MALI_COMPAT_HEAP_SIZE_MB=3072 mali-vkd3d %command%`.
 
-### `mali-vkd3d` / `mali-dxvk` (same script)
+### `mali-vkd3d` (DX12)
 - Unsets Valve's Vulkan layers and Fossilize, keeps `VTEST_SOCKET_NAME` (Wine's
   `explorer.exe` still uses virgl; without it the game window never appears).
 - Keeps DXVK's `dxgi.dll`: vkd3d-proton creates swapchains only through DXVK's
@@ -66,6 +67,26 @@ Variables go before the wrapper: `MALI_COMPAT_HEAP_SIZE_MB=3072 mali-vkd3d %comm
 - No `PROTON_LOG` (some DRM layers produce GBs of `+seh` logs);
   `WINEDEBUG=err+all,fixme-all,warn+dxgi`, `VKD3D_DEBUG=warn`.
 - Memory watchdog with kernel settings (below).
+- Log: `/tmp/mali-vkd3d-<AppID>.log` (+ `.mem`, `.wmark`; previous run kept as `*.prev`).
+
+### `mali-dxvk` (DX9-11)
+Separate script since 2026-11-28 (it used to be a symlink to `mali-vkd3d` and inherited its
+DX12 workarounds). Same base as `mali-vkd3d` (Valve layers / Fossilize removed,
+`FEX_DISKCACHE=0`, `WSI_NO_WAYLAND_BYPASS=1`, `ZINK_SAFE=0`, memory profile + DXVK
+`dxgi.maxDeviceMemory`, `MEM_PAD_KB=256`, pipeline cache, memory watchdog with kernel
+settings), with these differences:
+- `MAX_INFLIGHT=0`: DXVK limits its own frames in flight and makes 2-3 submits per frame;
+  the cap of 3 made the CPU wait for the GPU mid-frame (Retrowave: frame-time spikes).
+- `BC_TRANSCODE=0`: BC textures are decompressed (several times faster than the ETC2
+  transcoder, Retrowave load stalls 100-450 ms -> 35-107 ms) but use ~4x the memory.
+  Texture-heavy games (Skyrim SE): `MALI_COMPAT_BC_TRANSCODE=1 mali-dxvk %command%`.
+- None of the vkd3d-proton workarounds (`VKD3D_FEATURE_LEVEL`, `FAKE_TEXEL_ALIGN`,
+  `FAKE_ROBUSTNESS2`, `CLAMP_NOATT`, `INIT_DESCRIPTORS`).
+- Log: `/tmp/mali-dxvk-<AppID>.log` (+ `.mem`, `.wmark`, `*.prev`).
+- Frame-time spikes: `MALI_COMPAT_STALL_MS=15 mali-dxvk %command%` logs each long frame with
+  the time spent in the layer / waiting for the GPU / elsewhere. With vsync at 60 Hz, a GPU
+  frame slightly above 16.7 ms is shown for 33 ms: lower the resolution or cap with
+  `DXVK_FRAME_RATE=30` (a divisor of 60) for even frame times.
 
 ### `mali-proton`
 WineD3D (`PROTON_USE_WINED3D=1`) -> OpenGL 4.5 -> Zink -> libmali, no virgl.
