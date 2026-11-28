@@ -69,6 +69,20 @@ static int zink_safe_enabled(void)
     return g_zink_safe;
 }
 
+/* multiViewport is faked (only viewport 0 is real) so that DXVK/vkd3d accept the
+ * device. Apps that really use gl_ViewportIndex / viewport arrays (Blender EEVEE
+ * shadows) then write out of bounds -> DATA_INVALID_FAULT / DEVICE_LOST.
+ * MALI_COMPAT_FAKE_MULTIVIEWPORT=0 reports the real limit (1). */
+static int g_fake_mv = -1;
+static int fake_multiviewport_enabled(void)
+{
+    if (g_fake_mv < 0) {
+        const char *env = getenv("MALI_COMPAT_FAKE_MULTIVIEWPORT");
+        g_fake_mv = (env && env[0] == '0') ? 0 : !zink_safe_enabled();
+    }
+    return g_fake_mv;
+}
+
 static int g_fake_texel_align = -1;
 static int fake_texel_align_enabled(void)
 {
@@ -1206,7 +1220,7 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkGetPhysicalDeviceProperties(
         pProperties->deviceType = VK_PHYSICAL_DEVICE_TYPE_CPU;
         COMPAT_LOG("spoofed vkGetPhysicalDeviceProperties deviceType=CPU for Zink Kopper\n");
     }
-    if (!zink_safe_enabled() && pProperties->limits.maxViewports < 16)
+    if (fake_multiviewport_enabled() && pProperties->limits.maxViewports < 16)
         pProperties->limits.maxViewports = 16;
 }
 
@@ -1230,7 +1244,7 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkGetPhysicalDeviceFeatures(
 
     /* Emulate fillModeNonSolid (and multiViewport unless MALI_COMPAT_ZINK_SAFE=1). */
     pFeatures->fillModeNonSolid = VK_TRUE;
-    if (!zink_safe_enabled())
+    if (fake_multiviewport_enabled())
         pFeatures->multiViewport = VK_TRUE;
     if (emu_bc_enabled())
         pFeatures->textureCompressionBC = VK_TRUE;
@@ -1261,7 +1275,7 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkGetPhysicalDeviceFeatures2(
 
     /* Emulate fillModeNonSolid (and multiViewport unless MALI_COMPAT_ZINK_SAFE=1). */
     pFeatures->features.fillModeNonSolid = VK_TRUE;
-    if (!zink_safe_enabled())
+    if (fake_multiviewport_enabled())
         pFeatures->features.multiViewport = VK_TRUE;
     if (emu_bc_enabled())
         pFeatures->features.textureCompressionBC = VK_TRUE;
@@ -1373,7 +1387,7 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkGetPhysicalDeviceProperties2(
 
     next_fn(physicalDevice, pProperties);
 
-    if (!zink_safe_enabled() && pProperties->properties.limits.maxViewports < 16)
+    if (fake_multiviewport_enabled() && pProperties->properties.limits.maxViewports < 16)
         pProperties->properties.limits.maxViewports = 16;
 
     VkPhysicalDeviceVertexAttributeDivisorPropertiesKHR *khr_props = NULL;

@@ -15,6 +15,9 @@ if [ ! -x "$BLENDER" ]; then
     echo "mali-blender: $BLENDER not found (build it with blender/build-blender.sh)" >&2
     exit 1
 fi
+# The compat layer fakes multiViewport for DXVK/vkd3d; Blender EEVEE really uses
+# viewport arrays for shadows -> DEVICE_LOST on scenes with shadows. Report the real limit.
+export MALI_COMPAT_FAKE_MULTIVIEWPORT="${MALI_COMPAT_FAKE_MULTIVIEWPORT:-0}"
 if [ "$MODE" = vulkan ]; then
     exec /usr/local/bin/mali-vk "$BLENDER" --gpu-backend vulkan "$@"
 fi
