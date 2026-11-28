@@ -291,6 +291,10 @@ typedef struct {
     PFN_vkUpdateDescriptorSets next_UpdateDescriptorSets;
     PFN_vkCmdPushDescriptorSetKHR next_CmdPushDescriptorSetKHR;
     PFN_vkCmdPushDescriptorSet2 next_CmdPushDescriptorSet2;
+    PFN_vkCmdBindDescriptorSets next_CmdBindDescriptorSets;
+    PFN_vkCmdBindDescriptorSets2 next_CmdBindDescriptorSets2;
+    PFN_vkCmdPushConstants next_CmdPushConstants;
+    PFN_vkCmdPushConstants2 next_CmdPushConstants2;
     PFN_vkCreateDescriptorUpdateTemplate next_CreateDescriptorUpdateTemplate;
     PFN_vkDestroyDescriptorUpdateTemplate next_DestroyDescriptorUpdateTemplate;
     PFN_vkUpdateDescriptorSetWithTemplate next_UpdateDescriptorSetWithTemplate;
@@ -463,6 +467,7 @@ static void trace_cb_free(VkCommandBuffer cb);
 static void trace_note_pipeline(VkPipeline pipe, int bp, uint32_t nst, const VkPipelineShaderStageCreateInfo *st);
 #include "defer.inc.c"
 #include "stall.inc.c"
+#include "m6.inc.c"
 #include "bc_emu.inc.c"
 static void crashlog_install(void);
 static void pcache_init(DeviceEntry *de);
@@ -1743,6 +1748,14 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateDevice(
                 (PFN_vkUpdateDescriptorSets)next_gdpa(*pDevice, "vkUpdateDescriptorSets");
             slot->next_CmdPushDescriptorSetKHR =
                 (PFN_vkCmdPushDescriptorSetKHR)next_gdpa(*pDevice, "vkCmdPushDescriptorSetKHR");
+            slot->next_CmdBindDescriptorSets = (PFN_vkCmdBindDescriptorSets)next_gdpa(*pDevice, "vkCmdBindDescriptorSets");
+            slot->next_CmdBindDescriptorSets2 = (PFN_vkCmdBindDescriptorSets2)next_gdpa(*pDevice, "vkCmdBindDescriptorSets2");
+            if (!slot->next_CmdBindDescriptorSets2)
+                slot->next_CmdBindDescriptorSets2 = (PFN_vkCmdBindDescriptorSets2)next_gdpa(*pDevice, "vkCmdBindDescriptorSets2KHR");
+            slot->next_CmdPushConstants = (PFN_vkCmdPushConstants)next_gdpa(*pDevice, "vkCmdPushConstants");
+            slot->next_CmdPushConstants2 = (PFN_vkCmdPushConstants2)next_gdpa(*pDevice, "vkCmdPushConstants2");
+            if (!slot->next_CmdPushConstants2)
+                slot->next_CmdPushConstants2 = (PFN_vkCmdPushConstants2)next_gdpa(*pDevice, "vkCmdPushConstants2KHR");
             slot->next_CmdPushDescriptorSet2 =
                 (PFN_vkCmdPushDescriptorSet2)next_gdpa(*pDevice, "vkCmdPushDescriptorSet2");
             if (!slot->next_CmdPushDescriptorSet2)
@@ -3730,6 +3743,11 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL compat_GetDeviceProcAddr(
             return de->next_CreateShaderModule ? (PFN_vkVoidFunction)compat_vkCreateShaderModule : NULL;
         if (strcmp(pName, "vkDestroyShaderModule") == 0)
             return de->next_DestroyShaderModule ? (PFN_vkVoidFunction)compat_vkDestroyShaderModule : NULL;
+    }
+    {
+        PFN_vkVoidFunction m6 = m6_device_proc(de, pName);
+        if (m6)
+            return m6;
     }
     if (keep_bviews_enabled() && strcmp(pName, "vkDestroyBufferView") == 0)
         return (PFN_vkVoidFunction)compat_vkDestroyBufferView_keep;
