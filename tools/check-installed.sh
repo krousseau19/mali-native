@@ -31,6 +31,8 @@ chk steam/mali-vkd3d                            /usr/local/bin/mali-vkd3d
 chk steam/mali-game-guard.sh                    $I/mali-game-guard.sh
 chk steam/mali-mem-profile.sh                   $I/mali-mem-profile.sh
 chk steam/test_steam_mali.sh                    "$HOME/test_steam_mali.sh"
+# optional: only checked once installed (tools/install.sh blender)
+[ -e /usr/local/bin/mali-blender ] && chk blender/mali-blender /usr/local/bin/mali-blender
 
 # sommelier-gaming: regenerated from the installed sommelier and compared.
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT

@@ -3,6 +3,8 @@
 # (the installed system always matches a commit).
 #   tools/install.sh [--no-test] [--force] vk|wsi|compat-layer|dmabuf-export|gl|steam|all ...
 #   tools/install.sh lmstudio        LM Studio Vulkan runtime + launchers (not part of "all")
+#   tools/install.sh blender         mali-blender launcher; offers to BUILD Blender (1-2 h) if
+#                                    /opt/blender is missing, asks first (not part of "all")
 # --no-test : do not run tools/run-tests.sh --tracked before installing
 # --force   : install even if the component has uncommitted changes
 set -e
@@ -12,11 +14,11 @@ for a in "$@"; do
     case "$a" in
         --no-test) TEST=0 ;; --force) FORCE=1 ;;
         all) COMPS="$COMPS vk wsi compat-layer dmabuf-export gl steam" ;;
-        compat-layer|wsi|dmabuf-export|vk|gl|steam|lmstudio) COMPS="$COMPS $a" ;;
+        compat-layer|wsi|dmabuf-export|vk|gl|steam|lmstudio|blender) COMPS="$COMPS $a" ;;
         *) echo "unknown argument: $a"; exit 2 ;;
     esac
 done
-[ -n "$COMPS" ] || { echo "usage: $0 [--no-test] [--force] vk|wsi|compat-layer|dmabuf-export|gl|steam|lmstudio|all"; exit 2; }
+[ -n "$COMPS" ] || { echo "usage: $0 [--no-test] [--force] vk|wsi|compat-layer|dmabuf-export|gl|steam|lmstudio|blender|all"; exit 2; }
 for c in $COMPS; do
     d=$c
     if [ -n "$(git status --porcelain -- "$d")" ] && [ $FORCE = 0 ]; then
@@ -74,6 +76,23 @@ for c in $COMPS; do
             install -m 755 steam/test_steam_mali.sh "$HOME/test_steam_mali.sh"; echo "  steam/test_steam_mali.sh -> ~/" ;;
         lmstudio)
             sh lmstudio/install.sh ;;
+        blender)
+            # Only the launcher is quick. Building Blender takes 1-2 h and ~15 GB: always ask.
+            if [ ! -x /opt/blender/blender ]; then
+                echo "  Blender is not built yet (/opt/blender/blender missing)."
+                echo "  Building it from source takes 1-2 hours on 8 cores and ~15 GB of disk (blender/README.md)."
+                ans=n
+                if [ -t 0 ]; then
+                    printf "  Build Blender now? [y/N] "; read -r ans || ans=n
+                else
+                    echo "  (no terminal: not asking)"
+                fi
+                case "$ans" in
+                    [yYoO]*) sh blender/build-blender.sh ;;
+                    *) echo "  skipped; build later with: sh blender/build-blender.sh" ;;
+                esac
+            fi
+            inst 755 blender/mali-blender /usr/local/bin/ ;;
     esac
 done
 REV=$(git rev-parse --short HEAD)

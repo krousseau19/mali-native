@@ -55,6 +55,7 @@ OpenGL app ─> Mesa Zink ─┘                    (wsi/)       (compat-layer/)
 | `gl/` | `mali-gl` wrapper (OpenGL/GLES via Zink) | `/usr/local/bin/mali-gl` |
 | `steam/` | Steam launcher, game wrappers, memory watchdog, sommelier patcher, bwrap | `~/test_steam_mali.sh`, `/usr/local/bin/` |
 | `lmstudio/` | LM Studio Vulkan runtime (llama.cpp) + shims | `~/.lmstudio/`, `~/Applications/` |
+| `blender/` | Blender ARM64 build script, Vulkan layer patch, `mali-blender` launcher | `/opt/blender`, `/usr/local/bin/mali-blender` |
 | `vkmark/` | build script for a fixed vkmark (needed by the tests) | `~/.local/` |
 | `tools/` | `install.sh`, `run-tests.sh`, `check-installed.sh`, `run-bench.sh`, `promote.sh` | — |
 | `benchmarks/`, `docs/` | benchmark sources/results, performance notes | — |
@@ -79,7 +80,8 @@ repository; Proton is installed from Steam (step 4).
    `mali-proton %command%` (DX9-11, try DXVK first, WineD3D if it fails). Native Vulkan games
    need nothing. Table in **Usage > Steam**.
 6. Enable `chrome://flags/#exo-pointer-lock` in ChromeOS and reboot (mouse capture in games).
-7. Optional: `tools/install.sh lmstudio` (`lmstudio/README.md`).
+7. Optional: `tools/install.sh lmstudio` (`lmstudio/README.md`), `tools/install.sh blender`
+   (`blender/README.md`; asks before building Blender, which takes 1-2 hours).
 
 ## Requirements
 
@@ -113,6 +115,7 @@ tools/check-installed.sh      # installed system == repository?
 
 # 5. Optional
 tools/install.sh lmstudio     # LM Studio on Mali
+tools/install.sh blender      # Blender on Mali (asks before a 1-2 h build)
 ```
 The prebuilt layers (`*.so`) are used as is. To rebuild them from source (Vulkan-Headers,
 vulkan-wsi-layer are fetched at pinned versions) see "Changing a component" below.
@@ -158,6 +161,10 @@ The wrappers write logs to `/tmp`: `mali-vkd3d-<AppID>.log` (game stderr, layer 
 `.log.wmark` (watchdog / kernel settings), `.log.mem` (memory every 5 s), `vkd3d-<AppID>.log`,
 `mali-compat-fault.log` (GPU fault report). Details and all options: `steam/README.md`.
 
+### Blender
+`mali-blender [file.blend]`: Blender on the Mali GPU (Vulkan). EEVEE and the UI use the GPU;
+Cycles always renders on the CPU (no Cycles backend exists for Mali). See `blender/README.md`.
+
 ### LM Studio
 `~/Applications/lmstudio-mali.sh`, then select the runtime
 `llama.cpp-linux-arm64-vulkan-mali` (see `lmstudio/README.md`).
@@ -179,6 +186,7 @@ Set them before the command or in the Steam launch options (`VAR=value mali-vkd3
 | `MALI_VKD3D_PSI_FULL=0` | disable the memory-pressure watchdog |
 | `MALI_STEAM_DRI3=1 ~/test_steam_mali.sh` | experimental DRI3 zero-copy for X11 games (`dmabuf-export/README.md`) |
 | `DXVK_HUD=fps,frametimes` | DXVK overlay (with `mali-dxvk`) |
+| `MALI_COMPAT_FAKE_MULTIVIEWPORT=0` | report the real viewport limit (1) instead of 16 (set by `mali-blender`) |
 
 Full lists: `compat-layer/README.md` (layer), `wsi/README.md` (WSI), `steam/README.md` (wrappers).
 
@@ -190,6 +198,7 @@ Full lists: `compat-layer/README.md` (layer), `wsi/README.md` (WSI), `steam/READ
 - **Texture streaming stutters** (DX9-12 games): BC textures are transcoded on the CPU inside
   `vkQueueSubmit`. Lines `mali-compat: BC STALL ...` in the game log list blocks > 30 ms.
 - **DRI3 zero-copy** (`MALI_STEAM_DRI3=1`) shows frame rollbacks in some games; off by default.
+- **Blender**: OpenGL via Zink (`mali-blender --opengl`) fails with `EGL_BAD_MATCH`; Vulkan works.
 - libmali reports all system RAM as VRAM and has no memory budget: keep texture quality
   modest; the wrappers cap the reported heap and watch memory pressure. Memory defaults
   scale with the RAM size; only the 16 GB values are tested on real hardware.
@@ -219,6 +228,7 @@ rm -f ~/test_steam_mali.sh; rm -rf ~/.cache/mali-compat
 # optional parts
 rm -rf ~/.lmstudio/extensions/backends/llama.cpp-linux-arm64-vulkan-mali-* \
        ~/Applications/lmstudio-shims ~/Applications/lmstudio-mali.sh ~/Applications/lmstudio-venus.sh
+sudo rm -rf /opt/blender /usr/local/bin/mali-blender; rm -rf ~/src/blender ~/src/blender-build
 rm -rf ~/.local/bin/vkmark ~/.local/lib64/vkmark ~/.local/share/vkmark
 ```
 Nothing else is modified: Chard's own files, `/opt` and the Venus ICD are left untouched, and the kernel memory
