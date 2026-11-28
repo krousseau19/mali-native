@@ -59,6 +59,9 @@ symbol (sommelier is not stripped) and refuses to patch an unexpected layout. Al
 | DX9/10/11, OpenGL via WineD3D -> Zink | `mali-proton %command%` |
 
 Variables go before the wrapper: `MALI_COMPAT_HEAP_SIZE_MB=3072 mali-vkd3d %command%`.
+Or, without touching Steam (works while Steam runs): put shell assignments in
+`~/.config/mali-native/game-<AppID>.env`; all three wrappers read it at launch and its
+values win over the launch options (`MALI_GAME_ENV_FILE=<file>` picks another file).
 
 ### `mali-vkd3d` (DX12)
 - Unsets Valve's Vulkan layers and Fossilize, keeps `VTEST_SOCKET_NAME` (Wine's

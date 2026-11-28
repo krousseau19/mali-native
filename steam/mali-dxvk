@@ -14,6 +14,14 @@ if [ "$#" -eq 0 ]; then
     exit 2
 fi
 
+# Per-game overrides without touching Steam's launch options:
+# ~/.config/mali-native/game-<AppID>.env (shell assignments, e.g. MALI_COMPAT_MAX_INFLIGHT=0),
+# or MALI_GAME_ENV_FILE=<file>. Values set there win over the launch options.
+GAME_ENV="${MALI_GAME_ENV_FILE:-$HOME/.config/mali-native/game-${SteamGameId:-none}.env}"
+if [ -r "$GAME_ENV" ]; then
+    set -a; . "$GAME_ENV"; set +a
+fi
+
 # Keep VTEST_SOCKET_NAME: winex11/explorer still uses virpipe GL from test_steam_mali.sh.
 unset VN_DEBUG
 # PROTON_USE_WINED3D would replace DXVK by WineD3D (that is mali-proton).
