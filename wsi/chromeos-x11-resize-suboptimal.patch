@@ -1,14 +1,20 @@
 diff --git a/layer/swapchain_api.cpp b/layer/swapchain_api.cpp
-index 693611f..f627270 100644
+index 693611f..a0836a9 100644
 --- a/layer/swapchain_api.cpp
 +++ b/layer/swapchain_api.cpp
-@@ -234,6 +234,10 @@ wsi_layer_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pPresentInfo)
+@@ -234,6 +234,16 @@ wsi_layer_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pPresentInfo)
        }
  #endif
        VkResult res = sc->queue_present(queue, present_info, present_params);
 +      if (res == VK_SUCCESS)
 +      {
 +         res = sc->present_extra_status();
++      }
++      else
++      {
++         static int logged = 0;
++         if (logged++ < 5)
++            WSI_LOG_INFO("vkQueuePresentKHR: swapchain present returned %d", (int)res);
 +      }
        if (pPresentInfo->pResults != nullptr)
        {
@@ -35,7 +41,7 @@ index 1c20df1..484bbd3 100644
      * @brief Release all images not belonging to the device
      * by making them available to be acquired again
 diff --git a/wsi/x11/swapchain.cpp b/wsi/x11/swapchain.cpp
-index 35bd788..7dd2936 100644
+index 35bd788..2b753e6 100644
 --- a/wsi/x11/swapchain.cpp
 +++ b/wsi/x11/swapchain.cpp
 @@ -47,6 +47,7 @@
@@ -55,7 +61,7 @@ index 35bd788..7dd2936 100644
     {
        auto thread_status_lock = std::unique_lock<std::mutex>(m_thread_status_lock);
        m_present_event_thread_run = false;
-@@ -136,6 +139,24 @@ VkResult swapchain::init_platform(VkDevice device, const VkSwapchainCreateInfoKH
+@@ -136,6 +139,27 @@ VkResult swapchain::init_platform(VkDevice device, const VkSwapchainCreateInfoKH
      * thread can block until the compositor releases a buffer without
      * stalling the app. */
     use_presentation_thread = true;
@@ -76,17 +82,27 @@ index 35bd788..7dd2936 100644
 +      }
 +      const char *rc = getenv("WSI_X11_RESIZE_CHECK");
 +      m_resize_check = !(rc && rc[0] == '0');
++      WSI_LOG_INFO("x11 swapchain: extent %ux%u, window 0x%x is %ux%u at creation",
++                   swapchain_create_info->imageExtent.width, swapchain_create_info->imageExtent.height,
++                   (unsigned)m_window, m_created_width, m_created_height);
 +   }
     m_device_data.instance_data.disp.GetPhysicalDeviceMemoryProperties2KHR(m_device_data.physical_device,
                                                                            &m_memory_props);
     if (m_wsi_surface == nullptr)
-@@ -1207,3 +1228,42 @@ VkResult swapchain::add_required_extensions(VkDevice device, const VkSwapchainCr
+@@ -1207,3 +1231,49 @@ VkResult swapchain::add_required_extensions(VkDevice device, const VkSwapchainCr
  
  } /* namespace x11 */
  } /* namespace wsi */
 +
 +VkResult wsi::x11::swapchain::present_extra_status()
 +{
++   static bool logged_once = false;
++   if (!logged_once)
++   {
++      logged_once = true;
++      WSI_LOG_INFO("x11 swapchain: resize check %s (window 0x%x, created %ux%u)", m_resize_check ? "on" : "off",
++                   (unsigned)m_window, m_created_width, m_created_height);
++   }
 +   if (!m_resize_check || !m_connection || m_window == XCB_NONE)
 +      return VK_SUCCESS;
 +   std::lock_guard<std::mutex> lock(m_resize_lock);
