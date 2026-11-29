@@ -6,7 +6,7 @@ adds one, built from the same llama.cpp as the official CPU runtime.
 ## Install
 1. Extract the LM Studio AppImage (tested 0.4.28-2 arm64) to `~/Applications/lmstudio`
    (`./LM-Studio-*.AppImage --appimage-extract && mv squashfs-root ~/Applications/lmstudio`).
-2. Start it once (`lmstudio/lmstudio-venus.sh`) and let it download its CPU runtime
+2. Start it once (`~/Applications/lmstudio/AppRun --no-sandbox`) and let it download its CPU runtime
    `llama.cpp-linux-arm64` **2.82.0**.
 3. `tools/install.sh lmstudio` (or `sh lmstudio/install.sh`).
 4. Start `~/Applications/lmstudio-mali.sh`, then select the runtime
@@ -36,7 +36,7 @@ adds one, built from the same llama.cpp as the official CPU runtime.
   so the UI shows the GPU offload slider. Structure layout taken from the disassembly of the
   2.82.0 runtime: re-check it before using the shim with another version.
   `LMS_GPUSHIM_VRAM_MB=8192` (reported VRAM), `LMS_GPUSHIM_DISABLE=1`.
-- Launchers `lmstudio-mali.sh` (mali-vk + shim) and `lmstudio-venus.sh` (default Vulkan).
+- Launcher `lmstudio-mali.sh` (mali-vk + shim).
 
 ## Performance
 libmali's `KHR_cooperative_matrix` path is slow: with it, prompt processing on the GPU is

@@ -11,7 +11,7 @@ patches in this directory. It implements `VK_KHR_wayland_surface`, `VK_KHR_xcb_s
 | Wayland | swapchain images allocated in `/dev/dma_heap/system`, sent to exo (`/run/chrome/wayland-0`) with `zwp_linux_dmabuf_v1` | zero-copy |
 | X11 (default) | "Wayland bypass": the layer opens its own Wayland surface on exo and presents dma-bufs there | zero-copy, but that window gets **no keyboard/mouse input** |
 | X11, `WSI_NO_WAYLAND_BYPASS=1` | MIT-SHM: CPU copy of each frame into the app's Xwayland window | used by the game wrappers |
-| X11 with DRI3 | DRI3/Present pixmaps from dma-bufs | only when Xwayland offers DRI3 (`MALI_STEAM_DRI3=1`, see `../dmabuf-export/`) |
+| X11 with DRI3 | DRI3/Present pixmaps from dma-bufs | only when Xwayland offers DRI3, which Chard's Xwayland does not (no glamor on libmali) |
 
 ## Patches (applied in this order by `build.sh`)
 1. **`chromeos-exo-wl-compositor-v3.patch`**

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs repository components on the system, only from COMMITTED files
 # (the installed system always matches a commit).
-#   tools/install.sh [--no-test] [--force] vk|wsi|compat-layer|dmabuf-export|gl|steam|all ...
+#   tools/install.sh [--no-test] [--force] vk|wsi|compat-layer|gl|steam|all ...
 #   tools/install.sh lmstudio        LM Studio Vulkan runtime + launchers (not part of "all")
 #   tools/install.sh blender         mali-blender launcher; offers to BUILD Blender (1-2 h) if
 #                                    /opt/blender is missing, asks first (not part of "all")
@@ -13,12 +13,12 @@ TEST=1; FORCE=0; COMPS=""
 for a in "$@"; do
     case "$a" in
         --no-test) TEST=0 ;; --force) FORCE=1 ;;
-        all) COMPS="$COMPS vk wsi compat-layer dmabuf-export gl steam" ;;
-        compat-layer|wsi|dmabuf-export|vk|gl|steam|lmstudio|blender) COMPS="$COMPS $a" ;;
+        all) COMPS="$COMPS vk wsi compat-layer gl steam" ;;
+        compat-layer|wsi|vk|gl|steam|lmstudio|blender) COMPS="$COMPS $a" ;;
         *) echo "unknown argument: $a"; exit 2 ;;
     esac
 done
-[ -n "$COMPS" ] || { echo "usage: $0 [--no-test] [--force] vk|wsi|compat-layer|dmabuf-export|gl|steam|lmstudio|blender|all"; exit 2; }
+[ -n "$COMPS" ] || { echo "usage: $0 [--no-test] [--force] vk|wsi|compat-layer|gl|steam|lmstudio|blender|all"; exit 2; }
 for c in $COMPS; do
     d=$c
     if [ -n "$(git status --porcelain -- "$d")" ] && [ $FORCE = 0 ]; then
@@ -34,7 +34,7 @@ case " $COMPS " in *" vk "*)
     sh vk/install-mali-native.sh ;;
 esac
 if [ $TEST = 1 ]; then
-    case "$COMPS" in *compat-layer*|*wsi*|*dmabuf-export*|*steam*)
+    case "$COMPS" in *compat-layer*|*wsi*|*steam*)
         echo "== tests on committed files"
         if ! out=$(tools/run-tests.sh --tracked 2>&1); then
             echo "$out" | grep -E "^(FAIL|==)"; echo "REFUSED: tests failed, nothing else was installed"; exit 1
@@ -54,9 +54,6 @@ for c in $COMPS; do
         wsi)
             inst 755 wsi/libVkLayer_window_system_integration.so $I/layers/
             inst 644 wsi/VkLayer_window_system_integration.json  $I/layers/ ;;
-        dmabuf-export)   # implicit layer, inactive unless MALI_DMABUF_EXPORT=1
-            inst 755 dmabuf-export/libVkLayer_MALI_dmabuf_export.so $I/layers/
-            inst 644 dmabuf-export/VkLayer_MALI_dmabuf_export.json  $I/layers/ ;;
         gl)
             inst 755 gl/mali-gl /usr/local/bin/ ;;
         steam)

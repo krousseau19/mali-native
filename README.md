@@ -33,7 +33,7 @@ Check with `tools/run-tests.sh` first.
 
 ```
 Vulkan app ──────────────┐
-                         ├─> Vulkan loader ─> WSI layer + compat layer (+ dmabuf-export, opt-in) ─> libmali copy ─> /dev/mali0
+                         ├─> Vulkan loader ─> WSI layer + compat layer ─> libmali copy ─> /dev/mali0
 OpenGL app ─> Mesa Zink ─┘                    (wsi/)      (compat-layer/)                           (vk/)
 ```
 The loader orders implicit layers by directory listing order, so the order between the WSI
@@ -58,7 +58,6 @@ Arch's `VK_LAYER_MESA_device_select` (system-wide implicit layer) is also in the
 | `vk/` | libmali patcher (`install-mali-native.sh`, `add_dt_relr_abi.py`), `mali-vk` wrapper | `/usr/local/lib/mali-native/`, `/usr/local/bin/mali-vk` |
 | `wsi/` | Vulkan WSI layer: Sky1-Linux/vulkan-wsi-layer + ChromeOS exo patches, prebuilt `.so` | `/usr/local/lib/mali-native/layers/` |
 | `compat-layer/` | `VK_LAYER_mali_compat` (C source, prebuilt `.so`, tests) | `/usr/local/lib/mali-native/layers/` |
-| `dmabuf-export/` | `VK_LAYER_MALI_dmabuf_export`, experimental, off by default | `/usr/local/lib/mali-native/layers/` |
 | `gl/` | `mali-gl` wrapper (OpenGL/GLES via Zink) | `/usr/local/bin/mali-gl` |
 | `steam/` | Steam launcher, game wrappers, memory watchdog, sommelier patcher, bwrap | `~/test_steam_mali.sh`, `/usr/local/bin/` |
 | `lmstudio/` | LM Studio Vulkan runtime (llama.cpp) + shims | `~/.lmstudio/`, `~/Applications/` |
@@ -116,7 +115,7 @@ tools/install.sh vk
 sh vkmark/build-vkmark.sh
 
 # 4. Test, then install everything else
-tools/run-tests.sh            # all lines must be OK (add --with-dri3 for the DRI3 tests)
+tools/run-tests.sh            # all lines must be OK
 tools/install.sh all          # refuses if tests fail or files are uncommitted
 tools/check-installed.sh      # installed system == repository?
 
@@ -193,7 +192,6 @@ Set them before the command or in the Steam launch options (`VAR=value mali-vkd3
 | `MALI_MEM_PROFILE=small\|medium\|large` | force the memory profile (default: from the RAM size, see `steam/README.md`) |
 | `MALI_COMPAT_BC_TRANSCODE=0` | with `mali-vkd3d`: BC textures decompressed instead of transcoded to ETC2 (more memory) |
 | `MALI_VKD3D_PSI_FULL=0` | disable the memory-pressure watchdog |
-| `MALI_STEAM_DRI3=1 ~/test_steam_mali.sh` | experimental DRI3 zero-copy for X11 games (`dmabuf-export/README.md`) |
 | `DXVK_HUD=fps,frametimes` | DXVK overlay (with `mali-dxvk`) |
 | `MALI_COMPAT_BC_TRANSCODE=1` | with `mali-dxvk`: BC textures transcoded to ETC2 (4x less memory, slower loading; for texture-heavy games) |
 | `MALI_COMPAT_STALL_MS=15` | log submits / GPU waits blocked >= 15 ms and where the time went (see `compat-layer/README.md`) |
@@ -212,7 +210,6 @@ Full lists: `compat-layer/README.md` (layer), `wsi/README.md` (WSI), `steam/READ
   inside `vkQueueSubmit`. Lines `mali-compat: BC STALL ...` in the game log list blocks > 30 ms.
   Transcoded textures are cached on disk, so a texture already seen (same area, next launch)
   no longer stalls (`mali-dxvk` decompresses by default and does not use the cache).
-- **DRI3 zero-copy** (`MALI_STEAM_DRI3=1`) shows frame rollbacks in some games; off by default.
 - **Blender**: OpenGL via Zink (`mali-blender --opengl`) fails with `EGL_BAD_MATCH`; Vulkan works.
 - libmali reports all system RAM as VRAM and has no memory budget: keep texture quality
   modest; the wrappers cap the reported heap and watch memory pressure. Memory defaults
@@ -221,7 +218,7 @@ Full lists: `compat-layer/README.md` (layer), `wsi/README.md` (WSI), `steam/READ
 ## Changing a component
 
 ```sh
-sh compat-layer/build.sh       # or wsi/build.sh, dmabuf-export/build.sh -> <component>/build/
+sh compat-layer/build.sh       # or wsi/build.sh -> <component>/build/
 tools/run-tests.sh             # tests what was just built (--with-faults: deliberate GPU faults)
 tools/promote.sh compat-layer  # copy build/ over the tracked .so
 git commit -am "..."
@@ -245,7 +242,7 @@ rm -f ~/test_steam_mali.sh; rm -rf ~/.cache/mali-compat
 rm -rf ~/.config/mali-native     # per-game overrides (game-<AppID>.env), if you made any
 # optional parts
 rm -rf ~/.lmstudio/extensions/backends/llama.cpp-linux-arm64-vulkan-mali-* \
-       ~/Applications/lmstudio-shims ~/Applications/lmstudio-mali.sh ~/Applications/lmstudio-venus.sh
+       ~/Applications/lmstudio-shims ~/Applications/lmstudio-mali.sh
 sudo rm -rf /opt/blender /usr/local/bin/mali-blender; rm -rf ~/src/blender ~/src/blender-build
 rm -rf ~/.local/bin/vkmark ~/.local/lib64/vkmark ~/.local/share/vkmark
 ```

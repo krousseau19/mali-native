@@ -4,15 +4,14 @@
 #   tools/run-tests.sh --installed   installed layers (/usr/local/lib/mali-native/layers)
 #   tools/run-tests.sh --tracked     git-tracked files only (ignores build/): what install.sh installs
 #   tools/run-tests.sh --with-faults adds tests that DELIBERATELY cause a GPU fault (DEVICE_LOST)
-#   tools/run-tests.sh --with-dri3   adds the DRI3 zero-copy tests (test Xwayland on Zink, ~30 s)
 # Needs an installed libmali ICD (tools/install.sh vk) and vkmark (vkmark/build-vkmark.sh).
 # container-* tests run inside Steam's pressure-vessel (the layer order games get) when the
 # Steam Linux Runtime 4 arm64 is installed; skipped otherwise.
 # Exit code 0 = all OK. Detailed logs in the directory printed at the end (kept on failure).
 set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-INSTALLED=0; FAULTS=0; TRACKED=0; DRI3=0
-for a in "$@"; do case "$a" in --installed) INSTALLED=1;; --with-faults) FAULTS=1;; --tracked) TRACKED=1;; --with-dri3) DRI3=1;; *) echo "unknown option: $a"; exit 2;; esac; done
+INSTALLED=0; FAULTS=0; TRACKED=0
+for a in "$@"; do case "$a" in --installed) INSTALLED=1;; --with-faults) FAULTS=1;; --tracked) TRACKED=1;; *) echo "unknown option: $a"; exit 2;; esac; done
 . "$REPO/tools/lib.sh"   # VKH, ETCPAK (pinned sources)
 W=$(mktemp -d "${TMPDIR:-/tmp}/mali-tests.XXXXXX"); B=$W/bin; LOG=$W/logs; L=$W/layers
 mkdir -p "$B" "$LOG" "$L"
@@ -25,9 +24,7 @@ else
     pick() { [ $TRACKED = 0 ] && [ -f "$1" ] && echo "$1" || echo "$2"; }
     cp "$(pick "$REPO/compat-layer/build/libVkLayer_mali_compat.so" "$REPO/compat-layer/libVkLayer_mali_compat.so")" "$L/"
     cp "$(pick "$REPO/wsi/build/libVkLayer_window_system_integration.so" "$REPO/wsi/libVkLayer_window_system_integration.so")" "$L/"
-    cp "$(pick "$REPO/dmabuf-export/build/libVkLayer_MALI_dmabuf_export.so" "$REPO/dmabuf-export/libVkLayer_MALI_dmabuf_export.so")" "$L/"
-    cp "$REPO/compat-layer/VkLayer_mali_compat.json" "$REPO/wsi/VkLayer_window_system_integration.json" \
-       "$REPO/dmabuf-export/VkLayer_MALI_dmabuf_export.json" "$L/"
+    cp "$REPO/compat-layer/VkLayer_mali_compat.json" "$REPO/wsi/VkLayer_window_system_integration.json" "$L/"
 fi
 echo "layers under test: $([ $INSTALLED = 1 ] && echo installed || { [ $TRACKED = 1 ] && echo "repository (tracked files)" || echo repository; })"
 for f in "$L"/*.so; do echo "  $(basename "$f") $(sha256sum "$f" | cut -c1-16)"; done
@@ -106,24 +103,6 @@ if [ -x "$RT/_v2-entry-point" ] && [ -x "$PVBWRAP" ]; then
     RES+="INFO  mali-vk layer order (app first):   ${HORDER:-unknown}\n"
 else
     RES+="SKIP  container-* (no Steam Linux Runtime 4 arm64 or bubblepatch bwrap)\n"
-fi
-# ---- DRI3 zero-copy (--with-dri3): test Xwayland, glamor on Zink/libmali + dmabuf-export ----
-if [ $DRI3 = 1 ]; then
-    before=$(ls /tmp/.X11-unix)
-    ( unset GALLIUM_DRIVER VTEST_SOCKET_NAME LIBGL_ALWAYS_SOFTWARE VN_DEBUG
-      exec env MESA_LOADER_DRIVER_OVERRIDE=zink ZINK_DEBUG=quiet MALI_DMABUF_EXPORT=1 \
-        VK_DRIVER_FILES=$ICD VK_ICD_FILENAMES=$ICD VK_ADD_IMPLICIT_LAYER_PATH=$L \
-        sommelier -X --glamor --force-drm-device="${MALI_DRM_RENDER_NODE:-$(ls /dev/dri/renderD* | head -n 1)}" --display=/run/chrome/wayland-0 \
-        --noop-driver --enable-linux-dmabuf --xwayland-path=/usr/bin/Xwayland -- sleep 300 ) > "$LOG/xwayland-dri3.txt" 2>&1 &
-    XPID=$!
-    D=""; for i in $(seq 1 50); do sleep 0.2; n=$(comm -13 <(echo "$before") <(ls /tmp/.X11-unix) | head -1); [ -n "$n" ] && { D=":${n#X}"; break; }; done
-    sleep 1
-    check dri3-xdpyinfo    '^    DRI3$'                           env DISPLAY=$D xdpyinfo
-    check dri3-vkcube      'using DRI3 zero-copy presenter'         sh -c "$VK DISPLAY=$D VULKAN_WSI_DEBUG_LEVEL=3 vkcube --wsi xcb --c 120"
-    check dri3-vkmark-fifo 'FPS: (5[0-9]|6[0-9])\b'                $VK DISPLAY=$D vkmark --winsys xcb -p fifo -b cube:duration=3
-    check dri3-vkmark-mailbox 'FPS: (1[5-9][0-9]|[2-9][0-9]{2}|[0-9]{4,})\b'   $VK DISPLAY=$D vkmark --winsys xcb -s 1920x1080 -p mailbox -b cube:duration=4
-    check dri3-xwayland-alive 'alive'                               sh -c "kill -0 $XPID && echo alive"
-    kill $XPID 2>/dev/null
 fi
 # ---- memory watchdog (fake game + fake PSI file; repository wrappers/library) ----
 printf 'some avg10=90.00 avg60=50 avg300=10 total=1\nfull avg10=80.00 avg60=40 avg300=5 total=1\n' > "$W/psi-high"

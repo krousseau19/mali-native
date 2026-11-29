@@ -23,8 +23,6 @@ chk compat-layer/libVkLayer_mali_compat.so      $I/layers/libVkLayer_mali_compat
 chk compat-layer/VkLayer_mali_compat.json       $I/layers/VkLayer_mali_compat.json
 chk wsi/libVkLayer_window_system_integration.so $I/layers/libVkLayer_window_system_integration.so
 chk wsi/VkLayer_window_system_integration.json  $I/layers/VkLayer_window_system_integration.json
-chk dmabuf-export/libVkLayer_MALI_dmabuf_export.so $I/layers/libVkLayer_MALI_dmabuf_export.so
-chk dmabuf-export/VkLayer_MALI_dmabuf_export.json  $I/layers/VkLayer_MALI_dmabuf_export.json
 chk gl/mali-gl                                  /usr/local/bin/mali-gl
 chk steam/mali-proton                           /usr/local/bin/mali-proton
 chk steam/mali-vkd3d                            /usr/local/bin/mali-vkd3d

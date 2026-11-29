@@ -4,7 +4,7 @@
 # Prerequisites:
 #   - LM Studio AppImage extracted to ~/Applications/lmstudio (AppRun inside);
 #   - LM Studio has downloaded its CPU runtime llama.cpp-linux-arm64-$LMS_VER once
-#     (start it once with lmstudio-venus.sh, Developer > Runtimes);
+#     (start it once: ~/Applications/lmstudio/AppRun --no-sandbox, Developer > Runtimes);
 #   - the native Mali stack (tools/install.sh all) for mali-vk.
 # Environment overrides (for testing): LMS_VER (2.82.0), LMS_BACKENDS, LMS_APPS.
 # The Vulkan backend (libggml-vulkan.so) is built from llama.cpp at the commit LM Studio's
@@ -72,8 +72,8 @@ PY
 mkdir -p "$APPS/lmstudio-shims"
 g++ -O2 -std=c++17 -fPIC -shared -fvisibility=hidden -Wno-invalid-offsetof -I"$VKH/include" \
     -o "$APPS/lmstudio-shims/libgpushim.so" "$HERE/gpushim.cpp" -ldl
-install -m 755 "$HERE/lmstudio-mali.sh" "$HERE/lmstudio-venus.sh" "$APPS/"
+install -m 755 "$HERE/lmstudio-mali.sh" "$APPS/"
 
 echo "OK runtime: $DST"
-echo "   launchers: $APPS/lmstudio-mali.sh (native Mali), $APPS/lmstudio-venus.sh (Venus)"
+echo "   launcher: $APPS/lmstudio-mali.sh (native Mali)"
 echo "   then select it: lms runtime select llama.cpp-linux-arm64-vulkan-mali@$VER"

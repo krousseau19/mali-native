@@ -33,7 +33,6 @@ of Chard's `chard_sommelier.sh` (`--fullscreen-mode=plain --direct-scale --stabl
 - `LD_PRELOAD=libpng16.so.16`: the publicbeta client's `steamui.so` exports an embedded libpng
   1.6.37 that interposes the system libpng (SIGSEGV in `png_create_info_struct`).
 - `WAYLAND_DISPLAY=wayland-0` (sommelier sets an invalid `.`).
-- `MALI_STEAM_DRI3=1`: experimental Xwayland glamor on Zink/libmali, see `../dmabuf-export/`.
 - Controllers: starts `mali-pad-access.sh` for as long as Steam runs (log
   `/tmp/mali-pad-access.log`, `MALI_STEAM_PAD_ACCESS=0` disables it). Steam Input creates a
   virtual gamepad through `/dev/uinput` and Wine reads it through `/dev/input/eventN`; on
