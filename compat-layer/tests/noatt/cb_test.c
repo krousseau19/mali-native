@@ -30,7 +30,7 @@ int main(int argc,char**argv){
   VkPipelineColorBlendStateCreateInfo cb={.sType=VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};VkPipelineRenderingCreateInfo ri={.sType=VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
   VkGraphicsPipelineCreateInfo gp={.sType=VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,.pNext=&ri,.stageCount=2,.pStages=st,.pVertexInputState=&vi,.pInputAssemblyState=&ia,.pViewportState=&vps,.pRasterizationState=&rs,.pMultisampleState=&ms,.pColorBlendState=&cb,.layout=lay};
   VkPipeline pipe;CK(vkCreateGraphicsPipelines(dev,0,1,&gp,0,&pipe));
-  int NCB=atoi(argv[4]); int RELEASE=atoi(argv[5]);
+  int NCB=atoi(argv[4]); int RELEASE=atoi(argv[5]); int NDRAW=atoi(argv[6]);
   VkCommandPoolCreateInfo cpi={.sType=VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};VkCommandPool pool;CK(vkCreateCommandPool(dev,&cpi,0,&pool));
   VkCommandBuffer *cbs=malloc(sizeof(VkCommandBuffer)*NCB);VkCommandBufferAllocateInfo ca={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,.commandPool=pool,.commandBufferCount=NCB};CK(vkAllocateCommandBuffers(dev,&ca,cbs));
   long before=rss_file();
@@ -38,11 +38,13 @@ int main(int argc,char**argv){
     for(int k=0;k<NCB;k++){VkCommandBuffer c=cbs[k];VkCommandBufferBeginInfo bb={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};CK(vkBeginCommandBuffer(c,&bb));
       for(int rp=0;rp<4;rp++){VkRenderingInfo rinf={.sType=VK_STRUCTURE_TYPE_RENDERING_INFO,.renderArea={{0,0},{AW,AH}},.layerCount=LAY};
         vkCmdBeginRendering(c,&rinf);vkCmdBindPipeline(c,VK_PIPELINE_BIND_POINT_GRAPHICS,pipe);vkCmdBindDescriptorSets(c,VK_PIPELINE_BIND_POINT_GRAPHICS,lay,0,1,&ds,0,0);
-        for(int d=0;d<2000;d++) vkCmdDraw(c,3,1,0,0); vkCmdEndRendering(c);}
+        for(int d=0;d<NDRAW;d++) vkCmdDraw(c,3,1,0,0); vkCmdEndRendering(c);}
       CK(vkEndCommandBuffer(c));}
     VkSubmitInfo si={.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO,.commandBufferCount=NCB,.pCommandBuffers=cbs};CK(vkQueueSubmit(qu,1,&si,0));CK(vkQueueWaitIdle(qu));
     long peak=rss_file()-before;
     CK(vkResetCommandPool(dev,pool,RELEASE?VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT:0));
     printf("  round %d: %d command buffers -> RssFile +%ld MiB after submit, +%ld MiB after pool reset (%s)\n",round,NCB,peak,rss_file()-before,RELEASE?"RELEASE":"flags=0");
   }
+  vkFreeCommandBuffers(dev,pool,NCB,cbs); printf("  after vkFreeCommandBuffers: +%ld MiB\n",rss_file()-before);
+  vkDestroyCommandPool(dev,pool,0); printf("  after vkDestroyCommandPool: +%ld MiB\n",rss_file()-before);
   return 0;}

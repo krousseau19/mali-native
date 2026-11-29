@@ -57,11 +57,11 @@ EOF
 
 sudo mkdir -p "$DEST_DIR"
 sudo cp "$TMP_DIR/$LIBMALI_BASE" "$TMP_DIR/libc++.so.1.0" "$TMP_DIR/libc++abi.so.1.0" \
-    "$TMP_DIR/mali_icd.json" "$SCRIPT_DIR/add_dt_relr_abi.py" "$DEST_DIR/"
+    "$TMP_DIR/mali_icd.json" "$DEST_DIR/"
 sudo ln -sf "$LIBMALI_BASE" "$DEST_DIR/libmali.so.0"
 sudo ln -sf libc++.so.1.0 "$DEST_DIR/libc++.so.1"
 sudo ln -sf libc++abi.so.1.0 "$DEST_DIR/libc++abi.so.1"
-sudo chmod 755 "$DEST_DIR/$LIBMALI_BASE" "$DEST_DIR/libc++.so.1.0" "$DEST_DIR/libc++abi.so.1.0" "$DEST_DIR/add_dt_relr_abi.py"
+sudo chmod 755 "$DEST_DIR/$LIBMALI_BASE" "$DEST_DIR/libc++.so.1.0" "$DEST_DIR/libc++abi.so.1.0"
 sudo chmod 644 "$DEST_DIR/mali_icd.json"
 
 sudo cp "$SCRIPT_DIR/mali-vk" "$BIN_PATH"

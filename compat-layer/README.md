@@ -120,7 +120,7 @@ textures, xxHash in `xxhash/`), `clip_emu.inc.c` (ClipDistance rewrite), `defer.
 (pipeline trace / skip), `etc_wrap.cpp` (etcpak wrapper, etcpak expects BGRA).
 
 `tests/` (built and run by `tools/run-tests.sh` unless noted):
-`bc/` BC decode bit-exactness, `clip/` ClipDistance emulation, `desc/` unwritten descriptors,
-`noatt/` attachment-less passes (`cb_test*`, `pipe_test`, `fault_test`: memory measurements,
-manual), `etc/` ETC2 quality on GPU (manual, needs upstream etcpak), `perf/` BC upload timing
-(`tools/run-bench.sh`).
+`bc/` BC decode bit-exactness, `clip/` ClipDistance emulation (`clip_cli`: offline rewrite
+of SPIR-V files, manual), `desc/` unwritten descriptors, `noatt/` attachment-less passes (`cb_test`, `pipe_test`, `fault_test`: libmali memory
+measurements, manual), `etc/` ETC2 quality on GPU (`etc_gpu_test`, used by the `bc-cache-*`
+tests, needs upstream etcpak), `perf/` BC upload timing (`tools/run-bench.sh`, `bc-cache-speed`).
