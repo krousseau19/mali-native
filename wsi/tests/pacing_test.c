@@ -29,7 +29,13 @@ int main(int argc, char **argv)
      * size, window enlarged to 640x360 after 30 frames: vkQueuePresentKHR must then return
      * VK_SUBOPTIMAL_KHR (so the app recreates its swapchain). */
     int resize = argc > 4 && !strcmp(argv[4], "resize");
-    const uint32_t W = resize ? 64 : 640, H = resize ? 64 : 360;
+    /* "tiny": 640x360 window but a 1x1 swapchain (what Skyrim got under Wine at 1280x800
+     * fullscreen): SUBOPTIMAL expected from the first presents. Otherwise (fifo/mailbox) the
+     * swapchain matches the window and SUBOPTIMAL must never be returned. */
+    int tiny = argc > 4 && !strcmp(argv[4], "tiny");
+    if (tiny) resize = 1;
+    const uint32_t W = (resize && !tiny) ? 64 : 640, H = (resize && !tiny) ? 64 : 360;
+    const uint32_t SW = tiny ? 1 : W, SH = tiny ? 1 : H;
 
     xcb_connection_t *c = xcb_connect(NULL, NULL);
     if (xcb_connection_has_error(c)) { printf("FAIL no X display\n"); return 2; }
@@ -57,7 +63,7 @@ int main(int argc, char **argv)
     uint32_t nimg = caps.minImageCount < 3 ? 3 : caps.minImageCount;
     if (caps.maxImageCount && nimg > caps.maxImageCount) nimg = caps.maxImageCount;
     VkSwapchainCreateInfoKHR sci = { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = surf, .minImageCount = nimg,
-        .imageFormat = VK_FORMAT_B8G8R8A8_UNORM, .imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, .imageExtent = { W, H },
+        .imageFormat = VK_FORMAT_B8G8R8A8_UNORM, .imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, .imageExtent = { SW, SH },
         .imageArrayLayers = 1, .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
         .preTransform = caps.currentTransform, .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = mode, .clipped = VK_TRUE };
     VkSwapchainKHR sc; CK(vkCreateSwapchainKHR(dev, &sci, NULL, &sc));
@@ -108,13 +114,14 @@ int main(int argc, char **argv)
             .swapchainCount = 1, .pSwapchains = &sc, .pImageIndices = &idx };
         VkResult pr_ = vkQueuePresentKHR(q, &pi);
         CK(pr_);
-        if (resize && f == warm) {
+        if (resize && !tiny && f == warm) {
             uint32_t v[2] = { 640, 360 };
             xcb_configure_window(c, win, XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, v);
             xcb_flush(c);
             resized_at = f;
         }
         if (pr_ == VK_SUBOPTIMAL_KHR && subopt_at < 0) subopt_at = f;
+        if (tiny && f == 0) resized_at = -1;
         double t = now_ms();
         if (f == warm) t_start = t;
         if (f > warm) { double d = t - t_prev; if (d >= 25) late++; if (d > worst) worst = d; }
@@ -129,6 +136,7 @@ int main(int argc, char **argv)
         vkDeviceWaitIdle(dev);
         return subopt_at > resized_at ? 0 : 1;
     }
+    if (subopt_at >= 0) { printf("RESULT: FAIL unexpected VK_SUBOPTIMAL_KHR at frame %d\n", subopt_at); return 1; }
     printf("RESULT: %d frames in %.2f s = %.1f FPS, %d intervals >= 25 ms, worst %.1f ms (work %.0f-%.0f ms, %s)\n",
            frames, secs, frames / secs, late, worst, mn, mx, mode == VK_PRESENT_MODE_FIFO_KHR ? "fifo" : "mailbox");
     vkDeviceWaitIdle(dev);

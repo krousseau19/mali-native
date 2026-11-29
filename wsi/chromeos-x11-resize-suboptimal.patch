@@ -40,8 +40,42 @@ index 1c20df1..484bbd3 100644
     /**
      * @brief Release all images not belonging to the device
      * by making them available to be acquired again
+diff --git a/wsi/x11/surface.hpp b/wsi/x11/surface.hpp
+index db59df6..2c71f57 100644
+--- a/wsi/x11/surface.hpp
++++ b/wsi/x11/surface.hpp
+@@ -79,6 +79,19 @@ public:
+       return m_has_shm;
+    }
+ 
++   /** Counts swapchains of this surface found with the same extent / window-size mismatch:
++    * the resize check stops reporting VK_SUBOPTIMAL_KHR after 3 of them, so an app that keeps
++    * recreating the same mismatching swapchain does not loop. */
++   int note_extent_mismatch(uint32_t ew, uint32_t eh, uint32_t ww, uint32_t wh)
++   {
++      if (ew != m_mm_ew || eh != m_mm_eh || ww != m_mm_ww || wh != m_mm_wh)
++      {
++         m_mm_ew = ew; m_mm_eh = eh; m_mm_ww = ww; m_mm_wh = wh;
++         m_mm_count = 0;
++      }
++      return ++m_mm_count;
++   }
++
+    /** Get or create the shared Wayland bypass presenter.
+     * The bypass persists across swapchain recreations to avoid
+     * creating new Wayland surfaces (which causes window jumping). */
+@@ -93,6 +106,9 @@ private:
+    /** X11 extension capabilities */
+    bool m_has_shm = false;
+ 
++   uint32_t m_mm_ew = 0, m_mm_eh = 0, m_mm_ww = 0, m_mm_wh = 0;
++   int m_mm_count = 0;
++
+    /** Shared bypass presenter — persists across swapchain recreations. */
+    std::shared_ptr<class wayland_bypass> m_bypass;
+ };
 diff --git a/wsi/x11/swapchain.cpp b/wsi/x11/swapchain.cpp
-index 35bd788..2b753e6 100644
+index 35bd788..9c67628 100644
 --- a/wsi/x11/swapchain.cpp
 +++ b/wsi/x11/swapchain.cpp
 @@ -47,6 +47,7 @@
@@ -61,48 +95,32 @@ index 35bd788..2b753e6 100644
     {
        auto thread_status_lock = std::unique_lock<std::mutex>(m_thread_status_lock);
        m_present_event_thread_run = false;
-@@ -136,6 +139,27 @@ VkResult swapchain::init_platform(VkDevice device, const VkSwapchainCreateInfoKH
+@@ -136,6 +139,18 @@ VkResult swapchain::init_platform(VkDevice device, const VkSwapchainCreateInfoKH
      * thread can block until the compositor releases a buffer without
      * stalling the app. */
     use_presentation_thread = true;
 +   {
-+      /* Window size this swapchain is made for: the X window geometry now (what
-+       * currentExtent reported), falling back to the requested extent. */
++      /* Size of this swapchain's images: the window must keep that size. */
++      m_created_width = swapchain_create_info->imageExtent.width;
++      m_created_height = swapchain_create_info->imageExtent.height;
++      const char *rc = getenv("WSI_X11_RESIZE_CHECK");
++      m_resize_check = !(rc && rc[0] == '0');
 +      uint32_t w = 0, h = 0;
 +      int d = 0;
 +      if (m_wsi_surface && m_wsi_surface->get_size_and_depth(&w, &h, &d))
-+      {
-+         m_created_width = w;
-+         m_created_height = h;
-+      }
-+      else
-+      {
-+         m_created_width = swapchain_create_info->imageExtent.width;
-+         m_created_height = swapchain_create_info->imageExtent.height;
-+      }
-+      const char *rc = getenv("WSI_X11_RESIZE_CHECK");
-+      m_resize_check = !(rc && rc[0] == '0');
-+      WSI_LOG_INFO("x11 swapchain: extent %ux%u, window 0x%x is %ux%u at creation",
-+                   swapchain_create_info->imageExtent.width, swapchain_create_info->imageExtent.height,
-+                   (unsigned)m_window, m_created_width, m_created_height);
++         WSI_LOG_INFO("x11 swapchain: extent %ux%u, window 0x%x is %ux%u", m_created_width, m_created_height,
++                      (unsigned)m_window, w, h);
 +   }
     m_device_data.instance_data.disp.GetPhysicalDeviceMemoryProperties2KHR(m_device_data.physical_device,
                                                                            &m_memory_props);
     if (m_wsi_surface == nullptr)
-@@ -1207,3 +1231,49 @@ VkResult swapchain::add_required_extensions(VkDevice device, const VkSwapchainCr
+@@ -1207,3 +1222,53 @@ VkResult swapchain::add_required_extensions(VkDevice device, const VkSwapchainCr
  
  } /* namespace x11 */
  } /* namespace wsi */
 +
 +VkResult wsi::x11::swapchain::present_extra_status()
 +{
-+   static bool logged_once = false;
-+   if (!logged_once)
-+   {
-+      logged_once = true;
-+      WSI_LOG_INFO("x11 swapchain: resize check %s (window 0x%x, created %ux%u)", m_resize_check ? "on" : "off",
-+                   (unsigned)m_window, m_created_width, m_created_height);
-+   }
 +   if (!m_resize_check || !m_connection || m_window == XCB_NONE)
 +      return VK_SUCCESS;
 +   std::lock_guard<std::mutex> lock(m_resize_lock);
@@ -121,9 +139,20 @@ index 35bd788..2b753e6 100644
 +            auto *g = static_cast<xcb_get_geometry_reply_t *>(reply);
 +            if (g->width != m_created_width || g->height != m_created_height)
 +            {
-+               WSI_LOG_INFO("x11 swapchain: window resized %ux%u -> %ux%u, reporting VK_SUBOPTIMAL_KHR",
-+                            m_created_width, m_created_height, g->width, g->height);
-+               m_resized = true;
++               int n = m_wsi_surface->note_extent_mismatch(m_created_width, m_created_height, g->width, g->height);
++               if (n <= 3)
++               {
++                  WSI_LOG_INFO("x11 swapchain: extent %ux%u but window %ux%u, reporting VK_SUBOPTIMAL_KHR",
++                               m_created_width, m_created_height, g->width, g->height);
++                  m_resized = true;
++               }
++               else
++               {
++                  if (n == 4)
++                     WSI_LOG_WARNING("x11 swapchain: app keeps creating %ux%u swapchains for a %ux%u window, "
++                                     "no longer reporting it", m_created_width, m_created_height, g->width, g->height);
++                  m_resize_check = false;
++               }
 +            }
 +            free(reply);
 +         }
@@ -140,7 +169,7 @@ index 35bd788..2b753e6 100644
 +   return m_resized ? VK_SUBOPTIMAL_KHR : VK_SUCCESS;
 +}
 diff --git a/wsi/x11/swapchain.hpp b/wsi/x11/swapchain.hpp
-index 173f771..53a7130 100644
+index 173f771..3c944a0 100644
 --- a/wsi/x11/swapchain.hpp
 +++ b/wsi/x11/swapchain.hpp
 @@ -45,6 +45,7 @@ extern "C" {
@@ -155,11 +184,11 @@ index 173f771..53a7130 100644
  
     ~swapchain();
  
-+   /* VK_SUBOPTIMAL_KHR once the X window size differs from the size it had when this
-+    * swapchain was created (Wine creates fullscreen windows small and resizes them after the
-+    * game made its swapchain: without this the game kept presenting a tiny swapchain into a
-+    * fullscreen window = transparent window). Window size polled without blocking, at most
-+    * every 250 ms. WSI_X11_RESIZE_CHECK=0 disables it. */
++   /* VK_SUBOPTIMAL_KHR while the X window size differs from the swapchain extent, like
++    * Mesa's X11 WSI (Skyrim at 1280x800 fullscreen under Wine got a 1x1 swapchain for a
++    * 1920x1200 window = transparent window; the app recreates it on SUBOPTIMAL). Window size
++    * polled without blocking, at most every 250 ms; stops after 3 swapchains with the same
++    * mismatch (no recreate loop). WSI_X11_RESIZE_CHECK=0 disables it. */
 +   VkResult present_extra_status() override;
 +
  protected:
