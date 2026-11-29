@@ -6,12 +6,12 @@
 #   benchmarks/membw/membw.c                   CPU<->GPU bandwidth per memory type, submit latency
 #   benchmarks/membw/framecopy.c               CPU cost of copying a 1080p frame (games' SHM path)
 #   compat-layer/tests/perf/bc_upload_perf.cpp vkQueueSubmit time for 16 BC3 2048^2 textures
-# bc_upload_perf needs upstream etcpak's BC encoders: cloned automatically to ~/src/etcpak
-# (commit 3d716e1, ETCPAK=... for another directory).
+# bc_upload_perf needs upstream etcpak's BC encoders; etcpak and Vulkan-Headers are cloned
+# to ~/src if missing (tools/lib.sh, ETCPAK=... / VULKAN_HEADERS=...).
 set -e
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-VKH="${VULKAN_HEADERS:-$HOME/src/Vulkan-Headers-1.4.304}"
-ETCPAK="${ETCPAK:-$HOME/src/etcpak}"
+. "$REPO/tools/lib.sh"
+ensure_vkh
 ICD=/usr/local/lib/mali-native/mali_icd.json
 B=$(mktemp -d /tmp/mali-bench.XXXXXX)
 trap 'rm -rf "$B"' EXIT
@@ -26,10 +26,7 @@ if [ "${1:-}" = "--repo" ]; then
     done
 fi
 echo "layers: $L"
-if [ ! -f "$ETCPAK/ProcessDxtc.cpp" ]; then
-    git clone -q https://github.com/wolfpld/etcpak.git "$ETCPAK"
-    git -C "$ETCPAK" checkout -q 3d716e1
-fi
+ensure_etcpak
 gcc -O2 -I"$VKH/include" -o "$B/membw" "$REPO/benchmarks/membw/membw.c" -lvulkan
 gcc -O2 -I"$VKH/include" -o "$B/framecopy" "$REPO/benchmarks/membw/framecopy.c" -lvulkan -lpthread
 g++ -O2 -std=c++17 -w -I"$VKH/include" -I"$ETCPAK" -o "$B/bc_upload_perf" "$REPO/compat-layer/tests/perf/bc_upload_perf.cpp" \

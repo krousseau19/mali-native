@@ -15,16 +15,13 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 VER="${LMS_VER:-2.82.0}"
 BACKENDS="${LMS_BACKENDS:-$HOME/.lmstudio/extensions/backends}"
 APPS="${LMS_APPS:-$HOME/Applications}"
-VKH="${VULKAN_HEADERS:-$HOME/src/Vulkan-Headers-1.4.304}"
 CPU="$BACKENDS/llama.cpp-linux-arm64-$VER"
 DST="$BACKENDS/llama.cpp-linux-arm64-vulkan-mali-$VER"
 
 [ -x "$CPU/llama-server" ] || { echo "missing $CPU (let LM Studio download its CPU runtime $VER first)"; exit 1; }
 for t in patchelf gcc g++ python3; do command -v $t >/dev/null || { echo "missing tool: $t"; exit 1; }; done
-if [ ! -f "$VKH/include/vulkan/vulkan.h" ]; then
-    mkdir -p "$(dirname "$VKH")"
-    git clone -q --depth 1 --branch v1.4.304 https://github.com/KhronosGroup/Vulkan-Headers.git "$VKH"
-fi
+. "$HERE/../tools/lib.sh"
+ensure_vkh
 
 # 1. Runtime = copy of the official CPU runtime + Vulkan backend + shim
 rm -rf "$DST"

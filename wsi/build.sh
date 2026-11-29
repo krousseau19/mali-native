@@ -3,16 +3,13 @@
 # Source: Sky1-Linux/vulkan-wsi-layer @ ce919e2 + the patches in this directory, in order:
 #   chromeos-exo-wl-compositor-v3.patch, chromeos-exo-mailbox.patch, chromeos-shm-cached.patch,
 #   chromeos-dri3-vsync.patch, chromeos-maint1-present-mode-init.patch
-# Vulkan-Headers v1.4.304 (cloned to ~/src if missing, or VULKAN_HEADERS=...).
+# Vulkan-Headers v1.4.304: cloned to ~/src if missing (tools/lib.sh, VULKAN_HEADERS=...).
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 REV=ce919e2
-VKH="${VULKAN_HEADERS:-$HOME/src/Vulkan-Headers-1.4.304}"
 SRC="$HERE/build/vulkan-wsi-layer"
-if [ ! -f "$VKH/include/vulkan/vulkan.h" ]; then
-    mkdir -p "$(dirname "$VKH")"
-    git clone -q --depth 1 --branch v1.4.304 https://github.com/KhronosGroup/Vulkan-Headers.git "$VKH"
-fi
+. "$HERE/../tools/lib.sh"
+ensure_vkh
 mkdir -p "$HERE/build"
 if [ ! -d "$SRC/.git" ]; then
     git clone -q https://github.com/Sky1-Linux/vulkan-wsi-layer.git "$SRC"

@@ -2,7 +2,8 @@
 # Builds libVkLayer_MALI_dmabuf_export.so into dmabuf-export/build/ (does not install).
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
-VKH="${VULKAN_HEADERS:-$HOME/src/Vulkan-Headers-1.4.304}"
+. "$HERE/../tools/lib.sh"
+ensure_vkh
 mkdir -p "$HERE/build"
 gcc -O2 -Wall -Wextra -fPIC -shared -fvisibility=hidden -I"$VKH/include" \
     -ffile-prefix-map="$HERE"=dmabuf-export \

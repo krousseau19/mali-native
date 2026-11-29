@@ -229,8 +229,9 @@ tools/install.sh compat-layer  # re-tests the committed files, then installs
 tools/check-installed.sh
 tools/run-bench.sh             # optional: performance measurements (docs/PERFORMANCE.md)
 ```
-Builds are reproducible (same binary each time). Pinned sources: Vulkan-Headers v1.4.304,
-Sky1-Linux/vulkan-wsi-layer ce919e2, etcpak 3d716e1 (benchmarks and the bc-cache tests).
+Builds are reproducible (same binary each time). Pinned sources (`tools/lib.sh` clones them
+to `~/src` when missing): Vulkan-Headers v1.4.304, Sky1-Linux/vulkan-wsi-layer ce919e2,
+etcpak 3d716e1 (benchmarks and the bc-cache tests), vkmark 83a128d.
 Installation history: `/usr/local/lib/mali-native/INSTALL_LOG`.
 
 ## Uninstall

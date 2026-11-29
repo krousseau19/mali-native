@@ -7,7 +7,7 @@ probe's try/catch, after `display.so` was unloaded. Fixed upstream by commit `ad
 ("display: Properly handle Vulkan errors during probing"), not in a release yet.
 
 ```sh
-sh vkmark/build-vkmark.sh        # vkmark master -> ~/.local/bin/vkmark (required by tools/run-tests.sh)
+sh vkmark/build-vkmark.sh        # vkmark 83a128d -> ~/.local/bin/vkmark (required by tools/run-tests.sh)
 ```
 Builds against Vulkan-Headers v1.4.304 (1.4.33x headers break vkmark's vulkan.hpp code).
 `~/.local/bin` must come first in `PATH`; `/usr/bin/vkmark` is left untouched.

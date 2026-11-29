@@ -13,7 +13,7 @@ set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 INSTALLED=0; FAULTS=0; TRACKED=0; DRI3=0
 for a in "$@"; do case "$a" in --installed) INSTALLED=1;; --with-faults) FAULTS=1;; --tracked) TRACKED=1;; --with-dri3) DRI3=1;; *) echo "unknown option: $a"; exit 2;; esac; done
-VKH="${VULKAN_HEADERS:-$HOME/src/Vulkan-Headers-1.4.304}"
+. "$REPO/tools/lib.sh"   # VKH, ETCPAK (pinned sources)
 W=$(mktemp -d "${TMPDIR:-/tmp}/mali-tests.XXXXXX"); B=$W/bin; LOG=$W/logs; L=$W/layers
 mkdir -p "$B" "$LOG" "$L"
 ICD=/usr/local/lib/mali-native/mali_icd.json
@@ -37,6 +37,7 @@ T=$REPO/compat-layer/tests
 CC="gcc -O1 -I$VKH/include -I$REPO/compat-layer"
 (
   set -e
+  ensure_vkh
   $CC -o "$B/bc_test" "$T/bc/bc_test.c" -lvulkan -lm
   $CC -o "$B/clip_gpu_test" "$T/clip/clip_gpu_test.c" -lvulkan -lm
   $CC -o "$B/desc_test" "$T/desc/desc_test.c" -lvulkan -lm
@@ -145,9 +146,8 @@ check wrapper-dxvk-defaults '^INFLIGHT=0 TRANSCODE=0 FL= TEXEL= BC=1 RB2=1 HEAP=
     sh -c "SteamGameId=w1 MALI_MEM_TOTAL_MB=15372 MALI_DXVK_LOG=$W/w1.log MALI_VKD3D_WATERMARK=0 MALI_VKD3D_MIN_FREE_KB=0 PROTON_USE_WINED3D=1 $GUARD sh $(WRAP mali-dxvk) sh -c '$SHOWENV; sleep 2 & wait'; sleep 1; cat $W/w1.log.wmark | tr '\\n' ' '"
 check wrapper-vkd3d-defaults '^INFLIGHT=3 TRANSCODE=1 FL=12_0 TEXEL=1 BC=1 RB2=1 HEAP=4096 WINED3D=0 .*profile large' \
     sh -c "SteamGameId=w2 MALI_MEM_TOTAL_MB=15372 MALI_VKD3D_LOG=$W/w2.log MALI_VKD3D_WATERMARK=0 MALI_VKD3D_MIN_FREE_KB=0 $GUARD sh $(WRAP mali-vkd3d) sh -c '$SHOWENV; sleep 2 & wait'; sleep 1; cat $W/w2.log.wmark | tr '\\n' ' '"
-# ---- BC transcode disk cache (needs upstream etcpak's BC encoders, cloned like run-bench.sh) ----
-ETCPAK="${ETCPAK:-$HOME/src/etcpak}"
-[ -f "$ETCPAK/ProcessDxtc.cpp" ] || { git clone -q https://github.com/wolfpld/etcpak.git "$ETCPAK" && git -C "$ETCPAK" checkout -q 3d716e1; } > "$LOG/etcpak-clone.txt" 2>&1
+# ---- BC transcode disk cache (needs upstream etcpak's BC encoders, tools/lib.sh) ----
+ensure_etcpak > "$LOG/etcpak-clone.txt" 2>&1
 if [ -f "$ETCPAK/ProcessDxtc.cpp" ] && (
     E=$ETCPAK; X="$E/ProcessDxtc.cpp $E/bc7enc.cpp $E/Tables.cpp $E/ProcessRGB.cpp $E/Dither.cpp"
     g++ -O2 -std=c++17 -w -I"$VKH/include" -I"$E" -o "$B/etc_gpu_test" "$T/etc/etc_gpu_test.cpp" $X -lvulkan -lpthread &&

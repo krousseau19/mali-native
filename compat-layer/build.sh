@@ -1,15 +1,11 @@
 #!/bin/sh
 # Builds libVkLayer_mali_compat.so into compat-layer/build/ (does not install).
 #   sh compat-layer/build.sh            -> build/libVkLayer_mali_compat.so
-# Vulkan-Headers v1.4.304 (1.4.33x headers break other builds): cloned automatically
-# to ~/src/Vulkan-Headers-1.4.304 if missing (VULKAN_HEADERS=... to use another copy).
+# Vulkan-Headers v1.4.304: cloned to ~/src if missing (tools/lib.sh, VULKAN_HEADERS=...).
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
-VKH="${VULKAN_HEADERS:-$HOME/src/Vulkan-Headers-1.4.304}"
-if [ ! -f "$VKH/include/vulkan/vulkan.h" ]; then
-    mkdir -p "$(dirname "$VKH")"
-    git clone -q --depth 1 --branch v1.4.304 https://github.com/KhronosGroup/Vulkan-Headers.git "$VKH"
-fi
+. "$HERE/../tools/lib.sh"
+ensure_vkh
 B="$HERE/build"
 mkdir -p "$B"
 cd "$HERE"
