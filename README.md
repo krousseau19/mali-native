@@ -217,7 +217,7 @@ tools/check-installed.sh
 tools/run-bench.sh             # optional: performance measurements (docs/PERFORMANCE.md)
 ```
 Builds are reproducible (same binary each time). Pinned sources: Vulkan-Headers v1.4.304,
-Sky1-Linux/vulkan-wsi-layer ce919e2, etcpak 3d716e1 (benchmarks only).
+Sky1-Linux/vulkan-wsi-layer ce919e2, etcpak 3d716e1 (benchmarks and the bc-cache tests).
 Installation history: `/usr/local/lib/mali-native/INSTALL_LOG`.
 
 ## Uninstall
@@ -258,6 +258,7 @@ keeps its own license:
 - `wsi/`: patches for [Sky1-Linux/vulkan-wsi-layer](https://github.com/Sky1-Linux/vulkan-wsi-layer) (MIT, fork of Arm's vulkan-wsi-layer).
 - `compat-layer/bcdec.h`: [bcdec](https://github.com/iOrange/bcdec) (MIT / public domain).
 - `compat-layer/etcpak/`: [etcpak](https://github.com/wolfpld/etcpak) (BSD-3-Clause, `LICENSE.txt`).
+- `compat-layer/xxhash/xxhash.h`: [xxHash](https://github.com/Cyan4973/xxHash) 0.8.x (BSD-2-Clause, `LICENSE.txt`).
 - `lmstudio/libggml-vulkan.so.orig`: built from [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT).
 - `benchmarks/vkpeak`: [nihui/vkpeak](https://github.com/nihui/vkpeak) (MIT).
 - libmali and libc++ come from the user's ChromeOS, sommelier and bwrap from the user's Chard

@@ -13,7 +13,7 @@
 #define BCDEC_IMPLEMENTATION
 #define BCDEC_STATIC
 #define BCDEC_BC4BC5_PRECISE
-#include "../bcdec.h"
+#include "../../bcdec.h"
 
 #define CK(x) do { VkResult r_ = (x); if (r_) { printf("FAIL %s = %d (line %d)\n", #x, r_, __LINE__); exit(2); } } while (0)
 static VkDevice dev;

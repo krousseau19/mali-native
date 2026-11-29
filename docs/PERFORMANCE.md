@@ -46,6 +46,19 @@ Zink) put their upload buffers and swapchains in that type.
 - Revert: `MALI_COMPAT_BC_BAND_ROWS=0`.
 - Still open: moving transcoding out of the blocking path (background or GPU). A first
   background attempt crashed the machine (unbounded threads and staging): must be bounded.
+  The disk cache (2c) removes it for textures already seen.
+
+## 2c. Disk cache of transcoded textures (`compat-layer/bc_cache.inc.c`)
+- Games upload the same BC textures every time they load an area; each upload was
+  transcoded again inside vkQueueSubmit.
+- Result kept on disk, keyed by a hash of the BC source; budget 1 GiB for all games (LRU),
+  textures >= 256 KiB only, written in the background, data hash checked on read.
+- `bc_upload_perf` (16 x BC3 2048^2): 163 ms -> 16 ms once cached (also on the next launch);
+  first upload 163 -> ~185 ms (hashing the uncached source). GPU output identical
+  (`etc_gpu_test`, run-tests `bc-cache-*`).
+- BC helper threads avoid the biggest core (big.LITTLE, from `cpu_capacity`): transcode
+  time unchanged (164 vs 165 ms), the core stays free for the game.
+- Revert: `MALI_COMPAT_BC_CACHE=0`, `MALI_COMPAT_BC_AFFINITY=0`.
 
 ## 3. DRI3 zero-copy for X11 games (opt-in, `MALI_STEAM_DRI3=1`)
 - Xwayland glamor on Zink -> libmali + `dmabuf-export/` layer + DRI3 vsync in the WSI layer.

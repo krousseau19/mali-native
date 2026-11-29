@@ -61,6 +61,19 @@ Mali has no BCn (`textureCompressionBC = false`), which DXVK and DX12 games requ
   `MALI_COMPAT_BC_BAND_ROWS` block rows (16; 0 = one job per texture). Each band's source is
   first copied to cached RAM (`MALI_COMPAT_BC_SRC_COPY=0` disables; the app's upload heap is
   uncached, decoding in place is ~25x slower).
+- Transcoded textures are kept in a disk cache shared by all games
+  (`$XDG_CACHE_HOME/mali-compat/etc2`, default `~/.cache/...`; `bc_cache.inc.c`): when a game
+  uploads the same texture again (next load of an area, next launch), the submit copies the
+  file instead of transcoding. 16 x BC3 2048^2: 163 ms -> 16 ms per submit. Bounded by
+  `MALI_COMPAT_BC_CACHE_MB` (1024, all games together, least recently used removed first);
+  only textures whose BC source is >= `MALI_COMPAT_BC_CACHE_MIN_KB` (256). Entries are written
+  by one low-priority background thread (never waited for), keyed by a 128-bit hash of the
+  source + layout, checked by a data hash on read (a bad file is a miss).
+  `MALI_COMPAT_BC_CACHE=0` disables it. Game log: `mali-compat: BC CACHE ... hits, ... misses`
+  (once a minute while loading). Delete the folder after changing the transcoder.
+- On CPUs with cores of different sizes (`/sys/.../cpu_capacity`), the helper threads avoid
+  the most powerful core(s), left to the game's own threads; this process only, nothing
+  system-wide. `MALI_COMPAT_BC_AFFINITY=0` disables it.
 - Limitations (logged once): reading back a BC image, copies between BC and non-BC images,
   non-BC views of BC images.
 - Submits blocked > 30 ms are logged as `mali-compat: BC STALL hh:mm:ss X ms, N jobs, M Mtexels`.
@@ -95,7 +108,8 @@ tools/run-tests.sh           # uses build/ if present
 ```
 `build.sh` compiles etcpak (C++, `etcpak/`, BSD-3) into a static archive and links the C layer
 with static libstdc++. Files: `mali_compat_layer.c` (main), `bc_emu.inc.c` (BC emulation,
-memory caps), `clip_emu.inc.c` (ClipDistance rewrite), `etc_wrap.cpp` (etcpak wrapper,
+memory caps), `bc_cache.inc.c` (disk cache of transcoded textures, xxHash in `xxhash/`),
+`clip_emu.inc.c` (ClipDistance rewrite), `etc_wrap.cpp` (etcpak wrapper,
 etcpak expects BGRA).
 
 `tests/` (built and run by `tools/run-tests.sh` unless noted):

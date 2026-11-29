@@ -1389,14 +1389,30 @@ static void bc_decode_job(const BcJob *j, const uint8_t *src, uint32_t r0, uint3
     }
 }
 
+#include "bc_cache.inc.c"
+
 /* Work collected from all command buffers of one vkQueueSubmit, decoded in parallel. */
 typedef struct { const BcJob *j; const uint8_t *src; uint32_t r0, r1; } BcWork;   /* src = block row r0 */
 typedef struct { VkDeviceMemory mem; uint8_t *ptr; } BcTmpMap;
+/* One texture upload of this submit. job is a copy: on a cache miss its dst points to a
+ * cached malloc buffer (later copied to real_dst and handed to the disk writer). */
+enum { WJ_PLAIN = 0, WJ_LOOKUP, WJ_HIT, WJ_MISS };
+typedef struct {
+    BcJob job;
+    const uint8_t *src;
+    size_t src_len, out_size;
+    uint8_t *real_dst;
+    uint64_t klo, khi;
+    int state;
+} WJob;
 typedef struct {
     BcWork *w; uint32_t n, cap;
     BcTmpMap *tm; uint32_t ntm, captm;
-    uint64_t texels;
+    WJob *jobs; uint32_t njobs, capjobs;
+    uint64_t texels, hit_texels;
+    uint32_t hits;
     uint32_t next;            /* atomic work index */
+    uint32_t jnext;           /* atomic job index (cache lookups) */
 } BcWorkList;
 
 /* Big textures are split into bands of BC_BAND_ROWS block rows so all worker threads share
@@ -1434,6 +1450,55 @@ static int wl_push(BcWorkList *wl, const BcJob *j, const uint8_t *src)
     }
     wl->texels += (uint64_t)j->extent.width * j->extent.height * j->extent.depth * j->layers;
     return 1;
+}
+
+static int wl_addjob(BcWorkList *wl, const BcJob *j, const uint8_t *src, size_t len)
+{
+    if (wl->njobs == wl->capjobs) {
+        uint32_t nc = wl->capjobs ? wl->capjobs * 2 : 32;
+        WJob *p = (WJob *)realloc(wl->jobs, nc * sizeof(WJob));
+        if (!p) return 0;
+        wl->jobs = p; wl->capjobs = nc;
+    }
+    WJob *w = &wl->jobs[wl->njobs++];
+    memset(w, 0, sizeof *w);
+    w->job = *j;
+    w->src = src;
+    w->src_len = len;
+    w->real_dst = j->dst;
+    if (j->info.etc && bcc_enabled() && len >= g_bcc_min) {
+        w->out_size = (size_t)bc_job_rows(j) * ((j->extent.width + 3) / 4) * j->info.etc_bytes;
+        w->state = WJ_LOOKUP;
+    }
+    return 1;
+}
+
+/* Cache lookups, one job per iteration: hash the source, copy a hit straight to the
+ * staging memory, or give a miss a cached output buffer. */
+static void *bcc_lookup_worker(void *arg)
+{
+    BcWorkList *wl = (BcWorkList *)arg;
+    for (;;) {
+        uint32_t k = __atomic_fetch_add(&wl->jnext, 1, __ATOMIC_RELAXED);
+        if (k >= wl->njobs)
+            break;
+        WJob *w = &wl->jobs[k];
+        if (w->state != WJ_LOOKUP)
+            continue;
+        bcc_key(&w->job, w->src, w->src_len, &w->klo, &w->khi);
+        if (bcc_lookup(w->klo, w->khi, w->real_dst, w->out_size)) {
+            w->state = WJ_HIT;
+            continue;
+        }
+        uint8_t *buf = (uint8_t *)malloc(w->out_size);
+        if (buf) {
+            w->job.dst = buf;
+            w->state = WJ_MISS;
+        } else {
+            w->state = WJ_PLAIN;
+        }
+    }
+    return NULL;
 }
 
 static uint8_t *wl_tmp_map(BcWorkList *wl, DeviceEntry *de, VkDeviceMemory mem)
@@ -1497,7 +1562,7 @@ static void bc_collect_cb(DeviceEntry *de, VkCommandBuffer cb, int depth, BcWork
             }
             base = p + abs_off;
         }
-        wl_push(wl, j, base);
+        wl_addjob(wl, j, base, (size_t)need);
     }
     for (uint32_t i = 0; i < r->nchildren; i++)
         bc_collect_cb(de, r->children[i], depth + 1, wl);
@@ -1560,25 +1625,119 @@ static int bc_threads(void)
     return v;
 }
 
+/* Big.LITTLE CPUs: helper threads avoid the most powerful core(s) (highest
+ * /sys/.../cpu_capacity), which stay free for the game's own threads (vkd3d/DXVK submit from
+ * their own thread: the game keeps running while the submit waits for BC work). Only this
+ * process's threads are pinned, nothing system-wide. Does nothing when every core has the
+ * same capacity, when fewer than 2 cores would remain, or with MALI_COMPAT_BC_AFFINITY=0. */
+static cpu_set_t g_bc_cpus;
+static int g_bc_cpus_ok = -1;
+static const cpu_set_t *bc_helper_cpus(void)
+{
+    if (__atomic_load_n(&g_bc_cpus_ok, __ATOMIC_ACQUIRE) >= 0)
+        return g_bc_cpus_ok ? &g_bc_cpus : NULL;
+    static pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lk);
+    if (g_bc_cpus_ok < 0) {
+        int ok = 0;
+        const char *e = getenv("MALI_COMPAT_BC_AFFINITY");
+        cpu_set_t allowed;
+        if (!(e && e[0] == '0') && sched_getaffinity(0, sizeof allowed, &allowed) == 0) {
+            int cap[CPU_SETSIZE > 1024 ? 1024 : CPU_SETSIZE], maxc = 0, minc = 1 << 30, n = 0;
+            for (int c = 0; c < (int)(sizeof cap / sizeof cap[0]); c++) {
+                cap[c] = -1;
+                if (!CPU_ISSET(c, &allowed)) continue;
+                char path[96];
+                snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpu_capacity", c);
+                FILE *f = fopen(path, "r");
+                if (!f) continue;
+                if (fscanf(f, "%d", &cap[c]) != 1) cap[c] = -1;
+                fclose(f);
+                if (cap[c] < 0) continue;
+                if (cap[c] > maxc) maxc = cap[c];
+                if (cap[c] < minc) minc = cap[c];
+                n++;
+            }
+            if (n >= 3 && minc < maxc) {
+                CPU_ZERO(&g_bc_cpus);
+                int kept = 0;
+                for (int c = 0; c < (int)(sizeof cap / sizeof cap[0]); c++)
+                    if (cap[c] >= 0 && cap[c] < maxc) { CPU_SET(c, &g_bc_cpus); kept++; }
+                ok = kept >= 2;
+                if (ok)
+                    fprintf(stderr, "mali-compat: BC helper threads on %d of %d cores (most powerful left to the game)\n", kept, n);
+            }
+        }
+        __atomic_store_n(&g_bc_cpus_ok, ok, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&lk);
+    return g_bc_cpus_ok ? &g_bc_cpus : NULL;
+}
+
+/* Runs fn on nt threads (the calling thread included). */
+static void bc_parallel(void *(*fn)(void *), void *arg, int nt)
+{
+    pthread_t th[16];
+    int started = 0;
+    const cpu_set_t *cpus = bc_helper_cpus();
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    if (cpus)
+        pthread_attr_setaffinity_np(&attr, sizeof *cpus, cpus);
+    for (int t = 1; t < nt && t < 16; t++)
+        if (pthread_create(&th[started], &attr, fn, arg) == 0)
+            started++;
+    pthread_attr_destroy(&attr);
+    fn(arg);
+    for (int t = 0; t < started; t++)
+        pthread_join(th[t], NULL);
+}
+
 static void bc_run_worklist(DeviceEntry *de, BcWorkList *wl)
 {
-    if (!wl->n)
+    if (!wl->njobs)
         goto done;
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     int nt = bc_threads();
-    if (nt > (int)wl->n) nt = (int)wl->n;
-    if (wl->texels < (256u * 1024u) || nt <= 1) {
-        bc_worker(wl);
-    } else {
-        pthread_t th[16];
-        int started = 0;
-        for (int t = 1; t < nt; t++)
-            if (pthread_create(&th[started], NULL, bc_worker, wl) == 0)
-                started++;
-        bc_worker(wl);                          /* submitting thread helps too */
-        for (int t = 0; t < started; t++)
-            pthread_join(th[t], NULL);
+
+    /* 1. disk cache lookups */
+    uint32_t nlook = 0;
+    for (uint32_t i = 0; i < wl->njobs; i++)
+        nlook += wl->jobs[i].state == WJ_LOOKUP;
+    if (nlook)
+        bc_parallel(bcc_lookup_worker, wl, nlook < (uint32_t)nt ? (int)nlook : nt);
+
+    /* 2. transcode / decode what was not found, in bands */
+    for (uint32_t i = 0; i < wl->njobs; i++) {
+        WJob *w = &wl->jobs[i];
+        if (w->state == WJ_HIT) {
+            wl->hits++;
+            wl->hit_texels += (uint64_t)w->job.extent.width * w->job.extent.height * w->job.extent.depth * w->job.layers;
+            continue;
+        }
+        wl_push(wl, &w->job, w->src);
+    }
+    if (wl->n) {
+        int ntb = nt > (int)wl->n ? (int)wl->n : nt;
+        if (wl->texels < (256u * 1024u) || ntb <= 1)
+            bc_worker(wl);
+        else
+            bc_parallel(bc_worker, wl, ntb);
+    }
+
+    /* 3. misses: output to the staging memory, then to the disk writer */
+    for (uint32_t i = 0; i < wl->njobs; i++) {
+        WJob *w = &wl->jobs[i];
+        if (w->state != WJ_MISS) continue;
+        memcpy(w->real_dst, w->job.dst, w->out_size);
+        bcc_store(w->klo, w->khi, w->job.dst, w->out_size);   /* takes the buffer */
+        w->job.dst = NULL;
+    }
+    if (bcc_enabled()) {
+        __atomic_add_fetch(&g_bcc_hits, wl->hits, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&g_bcc_misses, nlook - wl->hits, __ATOMIC_RELAXED);
+        if (nlook) bcc_report(0);
     }
     clock_gettime(CLOCK_MONOTONIC, &t1);
     {   /* always-on stall log: a submit blocked > 30 ms by BC work is a visible hitch */
@@ -1587,8 +1746,11 @@ static void bc_run_worklist(DeviceEntry *de, BcWorkList *wl)
             time_t now = time(NULL);
             struct tm tmv;
             localtime_r(&now, &tmv);
-            fprintf(stderr, "mali-compat: BC STALL %02d:%02d:%02d %.0f ms, %u jobs, %.1f Mtexels, %d threads\n",
-                    tmv.tm_hour, tmv.tm_min, tmv.tm_sec, ms, wl->n, wl->texels / 1e6, nt);
+            fprintf(stderr, "mali-compat: BC STALL %02d:%02d:%02d %.0f ms, %u jobs, %.1f Mtexels, %d threads"
+                    " | cache: %u/%u hits (%.1f Mtexels) | total hits %llu misses %llu\n",
+                    tmv.tm_hour, tmv.tm_min, tmv.tm_sec, ms, wl->n, wl->texels / 1e6, nt,
+                    wl->hits, nlook, wl->hit_texels / 1e6,
+                    (unsigned long long)g_bcc_hits, (unsigned long long)g_bcc_misses);
         }
     }
     g_bc_jobs += wl->n;
@@ -1605,8 +1767,11 @@ static void bc_run_worklist(DeviceEntry *de, BcWorkList *wl)
 done:
     for (uint32_t i = 0; i < wl->ntm; i++)
         de->next_UnmapMemory(de->device, wl->tm[i].mem);
+    for (uint32_t i = 0; i < wl->njobs; i++)
+        if (wl->jobs[i].state == WJ_MISS) free(wl->jobs[i].job.dst);   /* not reached normally */
     free(wl->w);
     free(wl->tm);
+    free(wl->jobs);
 }
 
 static void bc_process_submit(DeviceEntry *de, uint32_t n, const VkSubmitInfo *s)
@@ -2029,6 +2194,7 @@ static void bc_emu_init_device(DeviceEntry *slot, PFN_vkGetDeviceProcAddr gdpa, 
 
 static void bc_emu_destroy_device(DeviceEntry *de)
 {
+    bcc_report(1);
     pthread_mutex_lock(&de->stage_lock);
     StageChunk *c = de->free_chunks;
     de->free_chunks = NULL;

@@ -118,6 +118,37 @@ check wrapper-dxvk-defaults '^INFLIGHT=0 TRANSCODE=0 FL= TEXEL= BC=1 RB2=1 HEAP=
     sh -c "SteamGameId=w1 MALI_MEM_TOTAL_MB=15372 MALI_DXVK_LOG=$W/w1.log MALI_VKD3D_WATERMARK=0 MALI_VKD3D_MIN_FREE_KB=0 PROTON_USE_WINED3D=1 $GUARD sh $(WRAP mali-dxvk) sh -c '$SHOWENV; sleep 2 & wait'; sleep 1; cat $W/w1.log.wmark | tr '\\n' ' '"
 check wrapper-vkd3d-defaults '^INFLIGHT=3 TRANSCODE=1 FL=12_0 TEXEL=1 BC=1 RB2=1 HEAP=4096 WINED3D=0 .*profile large' \
     sh -c "SteamGameId=w2 MALI_MEM_TOTAL_MB=15372 MALI_VKD3D_LOG=$W/w2.log MALI_VKD3D_WATERMARK=0 MALI_VKD3D_MIN_FREE_KB=0 $GUARD sh $(WRAP mali-vkd3d) sh -c '$SHOWENV; sleep 2 & wait'; sleep 1; cat $W/w2.log.wmark | tr '\\n' ' '"
+# ---- BC transcode disk cache (needs upstream etcpak's BC encoders, cloned like run-bench.sh) ----
+ETCPAK="${ETCPAK:-$HOME/src/etcpak}"
+[ -f "$ETCPAK/ProcessDxtc.cpp" ] || { git clone -q https://github.com/wolfpld/etcpak.git "$ETCPAK" && git -C "$ETCPAK" checkout -q 3d716e1; } > "$LOG/etcpak-clone.txt" 2>&1
+if [ -f "$ETCPAK/ProcessDxtc.cpp" ] && (
+    E=$ETCPAK; X="$E/ProcessDxtc.cpp $E/bc7enc.cpp $E/Tables.cpp $E/ProcessRGB.cpp $E/Dither.cpp"
+    g++ -O2 -std=c++17 -w -I"$VKH/include" -I"$E" -o "$B/etc_gpu_test" "$T/etc/etc_gpu_test.cpp" $X -lvulkan -lpthread &&
+    g++ -O2 -std=c++17 -w -I"$VKH/include" -I"$E" -o "$B/bc_upload_perf" "$T/perf/bc_upload_perf.cpp" $X -lvulkan -lpthread &&
+    glslc "$T/etc/fetch.comp" -o "$B/fetch.spv" ) > "$LOG/build-bccache.txt" 2>&1; then
+BCC="$VK MALI_COMPAT_EMULATE_BC=1 MALI_COMPAT_BC_TRANSCODE=1 XDG_CACHE_HOME=$W/xdg MALI_COMPAT_BC_CACHE_MIN_KB=0"
+# same GPU result with the cache off, empty and full; the full run must hit
+check bc-cache-identical 'IDENTICAL [1-9][0-9]* hits' sh -c "
+    $BCC MALI_COMPAT_BC_CACHE=0 ./etc_gpu_test 2>&1 | grep -E 'PSNR|RESULT' > off.txt
+    $BCC ./etc_gpu_test 2>&1 | grep -E 'PSNR|RESULT' > cold.txt; sleep 1
+    $BCC ./etc_gpu_test > warm.log 2>&1; grep -E 'PSNR|RESULT' warm.log > warm.txt
+    grep -q 'RESULT: ALL OK' off.txt && cmp -s off.txt cold.txt && cmp -s off.txt warm.txt &&
+    echo IDENTICAL \$(grep -o '[0-9][0-9]* hits,' warm.log | tail -1)"
+# a full cache makes the 16 x BC3 2048^2 upload at least 3x faster
+check bc-cache-speed 'FASTER' sh -c "
+    rm -rf $W/xdg; c=\$($BCC ./bc_upload_perf 16 2>&1 | sed -n 's/^submit 0 .*vkQueueSubmit \([0-9]*\) ms.*/\1/p'); sleep 1
+    w=\$($BCC ./bc_upload_perf 16 2>&1 | sed -n 's/^submit 0 .*vkQueueSubmit \([0-9]*\) ms.*/\1/p')
+    echo cold=\$c warm=\$w; [ \$((w * 3)) -lt \$c ] && echo FASTER"
+# a damaged entry (data or size) is a miss: removed, then rewritten identical
+check bc-cache-corrupt 'CORRUPT-IGNORED' sh -c "
+    f=\$(ls -S $W/xdg/mali-compat/etc2/*.etc | head -1); ref=\$(md5sum < \$f)
+    dd if=/dev/urandom of=\$f bs=1 count=16 seek=4000 conv=notrunc 2>/dev/null
+    $BCC ./bc_upload_perf 1 2>&1 | grep -q '^submit 2' && sleep 1 && [ \"\$(md5sum < \$f)\" = \"\$ref\" ] && echo data-ok &&
+    truncate -s 100 \$f && $BCC ./bc_upload_perf 1 2>&1 | grep -q '^submit 2' && sleep 1 &&
+    [ \"\$(md5sum < \$f)\" = \"\$ref\" ] && echo CORRUPT-IGNORED"
+else
+    RES+="SKIP  bc-cache-* (etcpak or build failed, see $LOG/build-bccache.txt)\n"
+fi
 if [ $FAULTS = 1 ]; then
 check fault-exit-on-device-lost 'EXIT_ON_DEVICE_LOST -> killing process' \
       $VK MALI_COMPAT_FAULT_REPORT=1 MALI_COMPAT_CLAMP_NOATT=0 MALI_COMPAT_EXIT_ON_DEVICE_LOST=1 NOATT_KEEP_SECONDS=15 ./noatt_test 65536 65536 256
