@@ -25,7 +25,11 @@ int main(int argc, char **argv)
     int frames = argc > 1 ? atoi(argv[1]) : 300;
     double mn = argc > 2 ? atof(argv[2]) : 10, mx = argc > 3 ? atof(argv[3]) : 20;
     VkPresentModeKHR mode = (argc > 4 && !strcmp(argv[4], "mailbox")) ? VK_PRESENT_MODE_MAILBOX_KHR : VK_PRESENT_MODE_FIFO_KHR;
-    const uint32_t W = 640, H = 360;
+    /* "resize": window created 64x64 (like Wine's fullscreen windows), swapchain made at that
+     * size, window enlarged to 640x360 after 30 frames: vkQueuePresentKHR must then return
+     * VK_SUBOPTIMAL_KHR (so the app recreates its swapchain). */
+    int resize = argc > 4 && !strcmp(argv[4], "resize");
+    const uint32_t W = resize ? 64 : 640, H = resize ? 64 : 360;
 
     xcb_connection_t *c = xcb_connect(NULL, NULL);
     if (xcb_connection_has_error(c)) { printf("FAIL no X display\n"); return 2; }
@@ -74,7 +78,7 @@ int main(int argc, char **argv)
     }
 
     uint32_t rng = 12345;
-    int late = 0, warm = 30;
+    int late = 0, warm = 30, resized_at = -1, subopt_at = -1;
     double t_start = 0, t_prev = 0, worst = 0;
     for (int f = 0; f < frames + warm; f++) {
         uint32_t s = f % nimg;
@@ -102,13 +106,29 @@ int main(int argc, char **argv)
         CK(vkQueueSubmit(q, 1, &sub, fence[s]));
         VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1, .pWaitSemaphores = &done[s],
             .swapchainCount = 1, .pSwapchains = &sc, .pImageIndices = &idx };
-        CK(vkQueuePresentKHR(q, &pi));
+        VkResult pr_ = vkQueuePresentKHR(q, &pi);
+        CK(pr_);
+        if (resize && f == warm) {
+            uint32_t v[2] = { 640, 360 };
+            xcb_configure_window(c, win, XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, v);
+            xcb_flush(c);
+            resized_at = f;
+        }
+        if (pr_ == VK_SUBOPTIMAL_KHR && subopt_at < 0) subopt_at = f;
         double t = now_ms();
         if (f == warm) t_start = t;
         if (f > warm) { double d = t - t_prev; if (d >= 25) late++; if (d > worst) worst = d; }
         t_prev = t;
     }
     double secs = (t_prev - t_start) / 1e3;
+    if (resize) {
+        if (subopt_at >= 0 && subopt_at > resized_at)
+            printf("RESULT: resize OK, VK_SUBOPTIMAL_KHR %d frames after the resize\n", subopt_at - resized_at);
+        else
+            printf("RESULT: resize FAIL (suboptimal at %d, resized at %d)\n", subopt_at, resized_at);
+        vkDeviceWaitIdle(dev);
+        return subopt_at > resized_at ? 0 : 1;
+    }
     printf("RESULT: %d frames in %.2f s = %.1f FPS, %d intervals >= 25 ms, worst %.1f ms (work %.0f-%.0f ms, %s)\n",
            frames, secs, frames / secs, late, worst, mn, mx, mode == VK_PRESENT_MODE_FIFO_KHR ? "fifo" : "mailbox");
     vkDeviceWaitIdle(dev);

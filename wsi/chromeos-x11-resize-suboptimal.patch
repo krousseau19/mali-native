@@ -1,0 +1,163 @@
+diff --git a/layer/swapchain_api.cpp b/layer/swapchain_api.cpp
+index 693611f..f627270 100644
+--- a/layer/swapchain_api.cpp
++++ b/layer/swapchain_api.cpp
+@@ -234,6 +234,10 @@ wsi_layer_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pPresentInfo)
+       }
+ #endif
+       VkResult res = sc->queue_present(queue, present_info, present_params);
++      if (res == VK_SUCCESS)
++      {
++         res = sc->present_extra_status();
++      }
+       if (pPresentInfo->pResults != nullptr)
+       {
+          pPresentInfo->pResults[i] = res;
+diff --git a/wsi/swapchain_base.hpp b/wsi/swapchain_base.hpp
+index 1c20df1..484bbd3 100644
+--- a/wsi/swapchain_base.hpp
++++ b/wsi/swapchain_base.hpp
+@@ -258,6 +258,16 @@ public:
+     */
+    VkResult get_swapchain_status();
+ 
++   /**
++    * @brief Extra status for a successful vkQueuePresentKHR (ChromeOS): a platform returns
++    *        VK_SUBOPTIMAL_KHR when the window no longer has the size the swapchain was created
++    *        for, so the application recreates it.
++    */
++   virtual VkResult present_extra_status()
++   {
++      return VK_SUCCESS;
++   }
++
+    /**
+     * @brief Release all images not belonging to the device
+     * by making them available to be acquired again
+diff --git a/wsi/x11/swapchain.cpp b/wsi/x11/swapchain.cpp
+index 35bd788..7dd2936 100644
+--- a/wsi/x11/swapchain.cpp
++++ b/wsi/x11/swapchain.cpp
+@@ -47,6 +47,7 @@
+ 
+ #include <xcb/dri3.h>
+ #include <xcb/xcb.h>
++#include <xcb/xcbext.h>
+ #include <xcb/xproto.h>
+ 
+ #include "drm_display.hpp"
+@@ -85,6 +86,8 @@ swapchain::swapchain(layer::device_private_data &dev_data, const VkAllocationCal
+ 
+ swapchain::~swapchain()
+ {
++   if (m_geom_pending && m_connection)
++      xcb_discard_reply(m_connection, m_geom_cookie.sequence);
+    {
+       auto thread_status_lock = std::unique_lock<std::mutex>(m_thread_status_lock);
+       m_present_event_thread_run = false;
+@@ -136,6 +139,24 @@ VkResult swapchain::init_platform(VkDevice device, const VkSwapchainCreateInfoKH
+     * thread can block until the compositor releases a buffer without
+     * stalling the app. */
+    use_presentation_thread = true;
++   {
++      /* Window size this swapchain is made for: the X window geometry now (what
++       * currentExtent reported), falling back to the requested extent. */
++      uint32_t w = 0, h = 0;
++      int d = 0;
++      if (m_wsi_surface && m_wsi_surface->get_size_and_depth(&w, &h, &d))
++      {
++         m_created_width = w;
++         m_created_height = h;
++      }
++      else
++      {
++         m_created_width = swapchain_create_info->imageExtent.width;
++         m_created_height = swapchain_create_info->imageExtent.height;
++      }
++      const char *rc = getenv("WSI_X11_RESIZE_CHECK");
++      m_resize_check = !(rc && rc[0] == '0');
++   }
+    m_device_data.instance_data.disp.GetPhysicalDeviceMemoryProperties2KHR(m_device_data.physical_device,
+                                                                           &m_memory_props);
+    if (m_wsi_surface == nullptr)
+@@ -1207,3 +1228,42 @@ VkResult swapchain::add_required_extensions(VkDevice device, const VkSwapchainCr
+ 
+ } /* namespace x11 */
+ } /* namespace wsi */
++
++VkResult wsi::x11::swapchain::present_extra_status()
++{
++   if (!m_resize_check || !m_connection || m_window == XCB_NONE)
++      return VK_SUCCESS;
++   std::lock_guard<std::mutex> lock(m_resize_lock);
++   if (m_resized)
++      return VK_SUBOPTIMAL_KHR;
++   auto now = std::chrono::steady_clock::now();
++   if (m_geom_pending)
++   {
++      void *reply = nullptr;
++      xcb_generic_error_t *err = nullptr;
++      if (xcb_poll_for_reply(m_connection, m_geom_cookie.sequence, &reply, &err))
++      {
++         m_geom_pending = false;
++         if (reply)
++         {
++            auto *g = static_cast<xcb_get_geometry_reply_t *>(reply);
++            if (g->width != m_created_width || g->height != m_created_height)
++            {
++               WSI_LOG_INFO("x11 swapchain: window resized %ux%u -> %ux%u, reporting VK_SUBOPTIMAL_KHR",
++                            m_created_width, m_created_height, g->width, g->height);
++               m_resized = true;
++            }
++            free(reply);
++         }
++         free(err);
++      }
++   }
++   else if (now - m_geom_last >= std::chrono::milliseconds(250))
++   {
++      m_geom_cookie = xcb_get_geometry(m_connection, m_window);
++      xcb_flush(m_connection);
++      m_geom_pending = true;
++      m_geom_last = now;
++   }
++   return m_resized ? VK_SUBOPTIMAL_KHR : VK_SUCCESS;
++}
+diff --git a/wsi/x11/swapchain.hpp b/wsi/x11/swapchain.hpp
+index 173f771..53a7130 100644
+--- a/wsi/x11/swapchain.hpp
++++ b/wsi/x11/swapchain.hpp
+@@ -45,6 +45,7 @@ extern "C" {
+ #include <condition_variable>
+ #include <cstdint>
+ #include <memory>
++#include <mutex>
+ #include <optional>
+ #include <sys/shm.h>
+ #include <xcb/xcb.h>
+@@ -139,6 +140,13 @@ public:
+ 
+    ~swapchain();
+ 
++   /* VK_SUBOPTIMAL_KHR once the X window size differs from the size it had when this
++    * swapchain was created (Wine creates fullscreen windows small and resizes them after the
++    * game made its swapchain: without this the game kept presenting a tiny swapchain into a
++    * fullscreen window = transparent window). Window size polled without blocking, at most
++    * every 250 ms. WSI_X11_RESIZE_CHECK=0 disables it. */
++   VkResult present_extra_status() override;
++
+ protected:
+    /**
+     * @brief Platform specific init
+@@ -247,6 +255,11 @@ private:
+ 
+    xcb_connection_t *m_connection;
+    xcb_window_t m_window;
++   std::mutex m_resize_lock;
++   uint32_t m_created_width = 0, m_created_height = 0;
++   bool m_resize_check = true, m_geom_pending = false, m_resized = false;
++   xcb_get_geometry_cookie_t m_geom_cookie{};
++   std::chrono::steady_clock::time_point m_geom_last{};
+ 
+    /** Raw pointer to the WSI Surface that this swapchain was created from. The Vulkan specification ensures that the
+     * surface is valid until swapchain is destroyed. */
