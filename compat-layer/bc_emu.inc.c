@@ -141,7 +141,6 @@ typedef struct {
 typedef struct {
     VkDeviceMemory mem;
     VkDeviceSize offset;
-    VkDeviceAddress va;     /* 0 = unknown (vkGetBufferDeviceAddress never called) */
     VkDeviceSize size;      /* from vkGetBufferMemoryRequirements-less tracking: memory size bound */
 } BufInfo;
 
@@ -173,19 +172,10 @@ typedef struct {
     StageChunk *chunks;
     VkCommandBuffer *children;
     uint32_t nchildren, cap_children;
-    struct IndRec *ind;
-    uint32_t nind, cap_ind;
     /* attachment-less render pass clamp (MALI_COMPAT_CLAMP_NOATT) */
     int in_noatt;
     uint32_t noatt_w, noatt_h;
 } CmdRec;
-
-/* MALI_COMPAT_DEBUG_DRAWS=1: record indirect draws, read their GPU-written args after
- * the submission completes, log absurd values (diagnose tiler-heap OoM). */
-typedef struct IndRec {
-    VkBuffer buf; VkDeviceSize off; uint32_t stride, max_count;
-    VkBuffer cbuf; VkDeviceSize coff; int indexed;
-} IndRec;
 
 static pthread_mutex_t g_bc_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -362,7 +352,6 @@ static void cmdrec_reset(CmdRec *r)
     r->chunks = NULL;
     r->njobs = 0;
     r->nchildren = 0;
-    r->nind = 0;
 }
 
 static void cmdrec_destroy(VkCommandBuffer cb)
@@ -374,7 +363,6 @@ static void cmdrec_destroy(VkCommandBuffer cb)
         cmdrec_reset(r);
         free(r->jobs);
         free(r->children);
-        free(r->ind);
         free(r);
     }
 }
@@ -837,7 +825,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkUnmapMemory2(
 
 static void buf_set_binding(VkBuffer buf, VkDeviceMemory mem, VkDeviceSize off)
 {
-    BufInfo *bi = (BufInfo *)calloc(1, sizeof(*bi));   /* va/size must start at 0: fault report trusts them */
+    BufInfo *bi = (BufInfo *)calloc(1, sizeof(*bi));
     if (!bi)
         return;
     bi->mem = mem;
@@ -916,7 +904,6 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkFreeCommandBuffers(
     for (uint32_t i = 0; i < count; i++)
         if (cbs[i]) {
             cmdrec_destroy(cbs[i]);
-            trace_cb_free(cbs[i]);
         }
     if (de && de->next_FreeCommandBuffers)
         de->next_FreeCommandBuffers(device, pool, count, cbs);
@@ -931,7 +918,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkBeginCommandBuffer(
     CmdRec *r = cmdrec_get(cb, 0, de);
     if (r)
         cmdrec_reset(r);
-    trace_cb_begin(cb);
     return de->next_BeginCommandBuffer(cb, bi);
 }
 
@@ -1696,7 +1682,7 @@ static void bc_process_submit2(DeviceEntry *de, uint32_t n, const VkSubmitInfo2 
     bc_run_worklist(de, &wl);
 }
 
-#include "renderpass_diag.inc.c"
+#include "noatt.inc.c"
 #include "fault.inc.c"
 
 /* ---- device setup / proc addr ---- */
@@ -1745,12 +1731,6 @@ static void bc_emu_init_device(DeviceEntry *slot, PFN_vkGetDeviceProcAddr gdpa, 
     GDPA(next_ResetCommandPool, PFN_vkResetCommandPool, "vkResetCommandPool");
     GDPA(next_DestroyCommandPool, PFN_vkDestroyCommandPool, "vkDestroyCommandPool");
     GDPA(next_CmdExecuteCommands, PFN_vkCmdExecuteCommands, "vkCmdExecuteCommands");
-    GDPA(next_CmdDraw, PFN_vkCmdDraw, "vkCmdDraw");
-    GDPA(next_CmdDrawIndexed, PFN_vkCmdDrawIndexed, "vkCmdDrawIndexed");
-    GDPA(next_CmdDrawIndirect, PFN_vkCmdDrawIndirect, "vkCmdDrawIndirect");
-    GDPA(next_CmdDrawIndexedIndirect, PFN_vkCmdDrawIndexedIndirect, "vkCmdDrawIndexedIndirect");
-    GDPA2(next_CmdDrawIndirectCount, PFN_vkCmdDrawIndirectCount, "vkCmdDrawIndirectCount", "vkCmdDrawIndirectCountKHR");
-    GDPA2(next_CmdDrawIndexedIndirectCount, PFN_vkCmdDrawIndexedIndirectCount, "vkCmdDrawIndexedIndirectCount", "vkCmdDrawIndexedIndirectCountKHR");
     GDPA2(next_CmdBeginRendering, PFN_vkCmdBeginRendering, "vkCmdBeginRendering", "vkCmdBeginRenderingKHR");
     GDPA2(next_CmdEndRendering, PFN_vkCmdEndRendering, "vkCmdEndRendering", "vkCmdEndRenderingKHR");
     GDPA(next_QueueWaitIdle, PFN_vkQueueWaitIdle, "vkQueueWaitIdle");
@@ -1806,11 +1786,6 @@ static PFN_vkVoidFunction bc_emu_device_proc(DeviceEntry *de, const char *pName)
     BC_HOOK("vkBindBufferMemory2", next_BindBufferMemory2, compat_vkBindBufferMemory2);
     BC_HOOK("vkBindBufferMemory2KHR", next_BindBufferMemory2, compat_vkBindBufferMemory2);
     BC_HOOK("vkDestroyBuffer", next_DestroyBuffer, compat_vkDestroyBuffer);
-    if (de->fault_enabled) {
-        BC_HOOK("vkGetBufferDeviceAddress", next_GetBufferDeviceAddress, compat_vkGetBufferDeviceAddress);
-        BC_HOOK("vkGetBufferDeviceAddressKHR", next_GetBufferDeviceAddress, compat_vkGetBufferDeviceAddress);
-        BC_HOOK("vkGetBufferDeviceAddressEXT", next_GetBufferDeviceAddress, compat_vkGetBufferDeviceAddress);
-    }
     BC_HOOK("vkAllocateCommandBuffers", next_AllocateCommandBuffers, compat_vkAllocateCommandBuffers);
     BC_HOOK("vkFreeCommandBuffers", next_FreeCommandBuffers, compat_vkFreeCommandBuffers);
     BC_HOOK("vkBeginCommandBuffer", next_BeginCommandBuffer, compat_vkBeginCommandBuffer);
@@ -1818,17 +1793,7 @@ static PFN_vkVoidFunction bc_emu_device_proc(DeviceEntry *de, const char *pName)
     BC_HOOK("vkResetCommandPool", next_ResetCommandPool, compat_vkResetCommandPool);
     BC_HOOK("vkDestroyCommandPool", next_DestroyCommandPool, compat_vkDestroyCommandPool);
     BC_HOOK("vkCmdExecuteCommands", next_CmdExecuteCommands, compat_vkCmdExecuteCommands);
-    if (draws_debug()) {
-        BC_HOOK("vkCmdDraw", next_CmdDraw, dbg_vkCmdDraw);
-        BC_HOOK("vkCmdDrawIndexed", next_CmdDrawIndexed, dbg_vkCmdDrawIndexed);
-        BC_HOOK("vkCmdDrawIndirect", next_CmdDrawIndirect, dbg_vkCmdDrawIndirect);
-        BC_HOOK("vkCmdDrawIndexedIndirect", next_CmdDrawIndexedIndirect, dbg_vkCmdDrawIndexedIndirect);
-        BC_HOOK("vkCmdDrawIndirectCount", next_CmdDrawIndirectCount, dbg_vkCmdDrawIndirectCount);
-        BC_HOOK("vkCmdDrawIndirectCountKHR", next_CmdDrawIndirectCount, dbg_vkCmdDrawIndirectCount);
-        BC_HOOK("vkCmdDrawIndexedIndirectCount", next_CmdDrawIndexedIndirectCount, dbg_vkCmdDrawIndexedIndirectCount);
-        BC_HOOK("vkCmdDrawIndexedIndirectCountKHR", next_CmdDrawIndexedIndirectCount, dbg_vkCmdDrawIndexedIndirectCount);
-    }
-    if (draws_debug() || clamp_noatt_enabled()) {
+    if (clamp_noatt_enabled()) {
         BC_HOOK("vkCmdBeginRendering", next_CmdBeginRendering, compat_vkCmdBeginRendering);
         BC_HOOK("vkCmdBeginRenderingKHR", next_CmdBeginRendering, compat_vkCmdBeginRendering);
         BC_HOOK("vkCmdEndRendering", next_CmdEndRendering, compat_vkCmdEndRendering);

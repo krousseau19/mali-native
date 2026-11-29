@@ -74,7 +74,7 @@ check vkmark-fifo     'FPS: (5[0-9]|6[0-9]|7[0-9])\b'           $VK vkmark -p fi
 check zink-egl        'renderer: zink.*Mali'               $VK LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink MALI_ZINK_KOPPER_WAYLAND=1 eglinfo -B
 check bc-decode       'RESULT: ALL OK'                          $VK MALI_COMPAT_EMULATE_BC=1 MALI_COMPAT_BC_TRANSCODE=0 ./bc_test
 for m in A B C; do
-check clip-$m         "\[$m\] 0/4096 pixels wrong"              $VK MALI_COMPAT_EMULATE_CLIP=1 MALI_COMPAT_FAKE_CLIPCULL=1 ./clip_gpu_test $m
+check clip-$m         "\[$m\] 0/4096 pixels wrong"              $VK MALI_COMPAT_EMULATE_CLIP=1 ./clip_gpu_test $m
 done
 check desc-storage    'read without fault'                           $VK MALI_COMPAT_INIT_DESCRIPTORS=1 ./desc_test 0
 check desc-texture    'read without fault'                           $VK MALI_COMPAT_INIT_DESCRIPTORS=1 ./desc_test 1

@@ -40,8 +40,8 @@ The loader orders implicit layers by directory listing order, so the order betwe
 and compat layers is **not fixed** (`VK_LOADER_DEBUG=layer` shows it). On the reference
 machine: with `mali-vk` the compat layer is above the WSI layer; inside Steam's
 pressure-vessel container (all Steam games), which copies the manifests under new names,
-the WSI layer is above. The compat layer works in both orders, except that its swapchain
-options (`MALI_FORCE_FIFO`, `MALI_FORCE_PREMULT`) only apply when it is above the WSI layer.
+the WSI layer is above. The compat layer works in both orders, except that `MALI_FORCE_FIFO`
+only applies when it is above the WSI layer.
 Arch's `VK_LAYER_MESA_device_select` (system-wide implicit layer) is also in the chain.
 - WSI layer: Wayland/X11 surfaces and swapchains (libmali only has headless surfaces).
 - compat layer: features that Zink, DXVK and vkd3d-proton require but libmali lacks, BC

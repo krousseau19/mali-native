@@ -1,4 +1,4 @@
-/* u64map: uint64 -> pointer hash map shared by the BC, memory and trace code
+/* u64map: uint64 -> pointer hash map shared by the BC, memory and fault report code
  * (included by bc_emu.inc.c). */
 
 /* ---- tiny uint64 -> pointer hash map (linear probing, backward-shift delete) ---- */

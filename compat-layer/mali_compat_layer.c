@@ -37,7 +37,6 @@
  *     so Mesa Zink can match Mali Vulkan to the DRM render node.
  *   - Strips unsupported fillModeNonSolid / extendedDynamicState3PolygonMode and
  *     provides a no-op vkCmdSetPolygonModeEXT stub.
- *   - Emulates COMPOSITE_ALPHA_OPAQUE via PRE_MULTIPLIED.
  *   - Fixes VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT reporting 0.
  *   - Advertises VK_EXT_vertex_attribute_divisor (mapped to libmali's KHR) and
  *     emulates vertexAttributeInstanceRateZeroDivisor by rewriting divisor 0
@@ -144,24 +143,6 @@ static int max_inflight_limit(void)
     return g_max_inflight;
 }
 
-static int ext_in_csv(const char *csv, const char *name)
-{
-    if (!csv || !*csv || !name)
-        return 0;
-    size_t nlen = strlen(name);
-    const char *p = csv;
-    while (*p) {
-        const char *comma = strchr(p, ',');
-        size_t len = comma ? (size_t)(comma - p) : strlen(p);
-        if (len == nlen && memcmp(p, name, nlen) == 0)
-            return 1;
-        if (!comma)
-            break;
-        p = comma + 1;
-    }
-    return 0;
-}
-
 /* Extensions exposed by ChromeOS libmali r51p0 that trigger CSF command-stream
  * faults (CS_BUS_FAULT / FATAL_CS_INVALID_INSTRUCTION / VK_ERROR_DEVICE_LOST)
  * when driven by Mesa 26.x Zink on Unity/DX11 games. Hidden when
@@ -170,16 +151,6 @@ static int is_zink_unsafe_ext(const char *name)
 {
     if (!name)
         return 0;
-    /* Independent of ZINK_SAFE (they used to work only together with it). */
-    if (strcmp(name, "VK_KHR_push_descriptor") == 0 && env_flag("MALI_COMPAT_NO_PUSH_DESC", 0))
-        return 1;
-    if ((strcmp(name, "VK_EXT_image_compression_control") == 0 ||
-         strcmp(name, "VK_EXT_image_compression_control_swapchain") == 0) &&
-        env_flag("MALI_COMPAT_NO_AFBC", 0))
-        return 1;
-    const char *custom = getenv("MALI_COMPAT_HIDE_EXTS");
-    if (custom)
-        return ext_in_csv(custom, name);
     if (!zink_safe_enabled())
         return 0;
     if (strcmp(name, "VK_EXT_host_image_copy") == 0 ||
@@ -331,7 +302,6 @@ typedef struct {
         uint8_t pending[MAX_INFLIGHT_RING];
         uint32_t next_slot;
         int ring_size;
-        void *dbg[MAX_INFLIGHT_RING];
     } qthrottle[MAX_INFLIGHT_QUEUES];
 
     /* Dummy zeroed resources for nullDescriptor emulation */
@@ -384,19 +354,12 @@ typedef struct {
     PFN_vkResetCommandPool next_ResetCommandPool;
     PFN_vkDestroyCommandPool next_DestroyCommandPool;
     PFN_vkCmdExecuteCommands next_CmdExecuteCommands;
-    PFN_vkCmdDraw next_CmdDraw;
-    PFN_vkCmdDrawIndexed next_CmdDrawIndexed;
-    PFN_vkCmdDrawIndirect next_CmdDrawIndirect;
-    PFN_vkCmdDrawIndexedIndirect next_CmdDrawIndexedIndirect;
-    PFN_vkCmdDrawIndirectCount next_CmdDrawIndirectCount;
-    PFN_vkCmdDrawIndexedIndirectCount next_CmdDrawIndexedIndirectCount;
     PFN_vkCmdBeginRendering next_CmdBeginRendering;
     PFN_vkCmdEndRendering next_CmdEndRendering;
     PFN_vkGetDeviceFaultInfoEXT next_GetDeviceFaultInfoEXT;
     PFN_vkCreateDescriptorSetLayout next_CreateDescriptorSetLayout;
     PFN_vkDestroyDescriptorSetLayout next_DestroyDescriptorSetLayout;
     PFN_vkAllocateDescriptorSets next_AllocateDescriptorSets;
-    PFN_vkGetBufferDeviceAddress next_GetBufferDeviceAddress;
     int fault_enabled;
     int fault_reported;
     PFN_vkCreateShaderModule next_CreateShaderModule;
@@ -410,9 +373,6 @@ typedef struct {
     pthread_mutex_t pcache_lock;
     uint64_t pcache_new;
     double pcache_last_save;
-    PFN_vkCmdBindPipeline next_CmdBindPipeline;       /* MALI_COMPAT_TRACE (trace.inc.c) */
-    PFN_vkCmdDispatch next_CmdDispatch;
-    PFN_vkCmdDispatchIndirect next_CmdDispatchIndirect;
 } DeviceEntry;
 
 #define MAX_DEVICES 16
@@ -458,9 +418,6 @@ static uint32_t find_memory_type(const VkPhysicalDeviceMemoryProperties *props,
 
 static void device_lost_hit(DeviceEntry *de, const char *where);
 static int emu_bc_enabled(void);
-static void trace_cb_begin(VkCommandBuffer cb);
-static void trace_cb_free(VkCommandBuffer cb);
-static void trace_note_pipeline(VkPipeline pipe, int bp, uint32_t nst, const VkPipelineShaderStageCreateInfo *st);
 #include "stall.inc.c"
 #include "bc_emu.inc.c"
 static void crashlog_install(void);
@@ -1309,7 +1266,7 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkGetPhysicalDeviceFeatures2(
             rb2->robustImageAccess2 = fake_rb2_enabled() ? VK_TRUE : VK_FALSE;
             rb2->nullDescriptor = VK_TRUE;
             COMPAT_LOG("reported nullDescriptor=VK_TRUE\n");
-        } else if (safe || getenv("MALI_COMPAT_HIDE_EXTS")) {
+        } else if (safe) {
             if (cur->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES &&
                 is_zink_unsafe_ext("VK_KHR_dynamic_rendering")) {
                 VkPhysicalDeviceVulkan13Features *v13 =
@@ -1439,65 +1396,6 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkGetPhysicalDeviceProperties2(
         ext_props->maxVertexAttribDivisor =
             khr_props ? khr_props->maxVertexAttribDivisor : UINT32_MAX;
     }
-}
-
-/* ---- Surface capabilities intercepts ---- */
-
-static VKAPI_ATTR VkResult VKAPI_CALL compat_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
-    VkPhysicalDevice physicalDevice, VkSurfaceKHR surface,
-    VkSurfaceCapabilitiesKHR *pSurfaceCapabilities)
-{
-    InstanceEntry *ie = get_instance_entry(physicalDevice);
-    if (!ie)
-        return VK_ERROR_INITIALIZATION_FAILED;
-
-    PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR next_fn =
-        (PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR)ie->next_gipa(
-            ie->instance, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
-    if (!next_fn)
-        return VK_ERROR_INITIALIZATION_FAILED;
-
-    VkResult result = next_fn(physicalDevice, surface, pSurfaceCapabilities);
-    if (result != VK_SUCCESS)
-        return result;
-
-    if ((pSurfaceCapabilities->supportedCompositeAlpha &
-         VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) &&
-        !(pSurfaceCapabilities->supportedCompositeAlpha &
-          VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)) {
-        pSurfaceCapabilities->supportedCompositeAlpha |=
-            VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    }
-    return VK_SUCCESS;
-}
-
-static VKAPI_ATTR VkResult VKAPI_CALL compat_vkGetPhysicalDeviceSurfaceCapabilities2KHR(
-    VkPhysicalDevice physicalDevice,
-    const VkPhysicalDeviceSurfaceInfo2KHR *pSurfaceInfo,
-    VkSurfaceCapabilities2KHR *pSurfaceCapabilities)
-{
-    InstanceEntry *ie = get_instance_entry(physicalDevice);
-    if (!ie)
-        return VK_ERROR_INITIALIZATION_FAILED;
-
-    PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR next_fn =
-        (PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR)ie->next_gipa(
-            ie->instance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR");
-    if (!next_fn)
-        return VK_ERROR_INITIALIZATION_FAILED;
-
-    VkResult result = next_fn(physicalDevice, pSurfaceInfo, pSurfaceCapabilities);
-    if (result != VK_SUCCESS)
-        return result;
-
-    if ((pSurfaceCapabilities->surfaceCapabilities.supportedCompositeAlpha &
-         VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) &&
-        !(pSurfaceCapabilities->surfaceCapabilities.supportedCompositeAlpha &
-          VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)) {
-        pSurfaceCapabilities->surfaceCapabilities.supportedCompositeAlpha |=
-            VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    }
-    return VK_SUCCESS;
 }
 
 /* ---- vkCreateDevice / vkDestroyDevice intercepts ---- */
@@ -1855,16 +1753,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateDevice(
                 (PFN_vkDestroyDescriptorSetLayout)next_gdpa(*pDevice, "vkDestroyDescriptorSetLayout");
             slot->next_AllocateDescriptorSets =
                 (PFN_vkAllocateDescriptorSets)next_gdpa(*pDevice, "vkAllocateDescriptorSets");
-            slot->next_CmdBindPipeline = (PFN_vkCmdBindPipeline)next_gdpa(*pDevice, "vkCmdBindPipeline");
-            slot->next_CmdDispatch = (PFN_vkCmdDispatch)next_gdpa(*pDevice, "vkCmdDispatch");
-            slot->next_CmdDispatchIndirect = (PFN_vkCmdDispatchIndirect)next_gdpa(*pDevice, "vkCmdDispatchIndirect");
             slot->next_GetDeviceFaultInfoEXT =
                 (PFN_vkGetDeviceFaultInfoEXT)next_gdpa(*pDevice, "vkGetDeviceFaultInfoEXT");
-            slot->next_GetBufferDeviceAddress =
-                (PFN_vkGetBufferDeviceAddress)next_gdpa(*pDevice, "vkGetBufferDeviceAddress");
-            if (!slot->next_GetBufferDeviceAddress)
-                slot->next_GetBufferDeviceAddress =
-                    (PFN_vkGetBufferDeviceAddress)next_gdpa(*pDevice, "vkGetBufferDeviceAddressKHR");
             slot->fault_enabled = want_fault && slot->next_GetDeviceFaultInfoEXT;
             crashlog_install();
             bc_emu_init_device(slot, next_gdpa, *pDevice, physicalDevice, ie);
@@ -3088,9 +2978,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateComputePipelines(
         return VK_ERROR_INITIALIZATION_FAILED;
     VkResult r = de->next_CreateComputePipelines(device, pcache_use(de, cache), count, cis, alloc, pipes);
     pcache_after_create(de, count);
-    if (r == VK_SUCCESS)
-        for (uint32_t i = 0; i < count; i++)
-            trace_note_pipeline(pipes[i], VK_PIPELINE_BIND_POINT_COMPUTE, 1, &cis[i].stage);
     return r;
 }
 
@@ -3119,7 +3006,6 @@ static int clip_stage_code(const VkPipelineShaderStageCreateInfo *st, const uint
     return b != NULL;
 }
 
-#include "trace.inc.c"
 
 static VkShaderModule clip_make_module(DeviceEntry *de, const uint32_t *w, size_t n)
 {
@@ -3275,9 +3161,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateGraphicsPipelines(
     VkResult r = compat_CreateGraphicsPipelines_inner(device, pcache_use(de, cache), count, use, alloc, pipes);
     clip_patch_free(de, &cp);
     pcache_after_create(de, count);
-    if (r == VK_SUCCESS)
-        for (uint32_t i = 0; i < count; i++)
-            trace_note_pipeline(pipes[i], VK_PIPELINE_BIND_POINT_GRAPHICS, cis[i].stageCount, cis[i].pStages);
     return r;
 }
 
@@ -3293,12 +3176,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateSwapchainKHR(
 
     VkSwapchainCreateInfoKHR patched = *pCreateInfo;
     int modified = 0;
-
-    if (env_flag("MALI_FORCE_PREMULT", 0) &&
-        patched.compositeAlpha == VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) {
-        patched.compositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
-        modified = 1;
-    }
 
     if (env_flag("MALI_FORCE_FIFO", 0) && patched.presentMode != VK_PRESENT_MODE_FIFO_KHR) {
         patched.presentMode = VK_PRESENT_MODE_FIFO_KHR;
@@ -3368,10 +3245,6 @@ static VkResult throttle_queue_before_submit(DeviceEntry *de, VkQueue queue, int
         VkFence f = de->qthrottle[qidx].fences[slot];
         VkResult wr = de->next_WaitForFences(de->device, 1, &f, VK_TRUE, 5000000000ULL);
         if (wr == VK_SUCCESS) {
-            if (de->qthrottle[qidx].dbg[slot]) {
-                draws_check_snapshot(de, de->qthrottle[qidx].dbg[slot]);
-                de->qthrottle[qidx].dbg[slot] = NULL;
-            }
             de->next_ResetFences(de->device, 1, &f);
             de->qthrottle[qidx].pending[slot] = 0;
         } else if (wr == VK_ERROR_DEVICE_LOST) {
@@ -3388,21 +3261,15 @@ static VkResult throttle_queue_before_submit(DeviceEntry *de, VkQueue queue, int
     return VK_SUCCESS;
 }
 
-static void throttle_queue_after_submit(DeviceEntry *de, VkQueue queue, int qidx, uint32_t slot, void *snap)
+static void throttle_queue_after_submit(DeviceEntry *de, VkQueue queue, int qidx, uint32_t slot)
 {
-    if (qidx < 0) {
-        free(snap);
+    if (qidx < 0)
         return;
-    }
     VkFence f = de->qthrottle[qidx].fences[slot];
     if (de->next_QueueSubmit(queue, 0, NULL, f) == VK_SUCCESS) {
         de->qthrottle[qidx].pending[slot] = 1;
-        free(de->qthrottle[qidx].dbg[slot]);
-        de->qthrottle[qidx].dbg[slot] = snap;
-        snap = NULL;
         de->qthrottle[qidx].next_slot = (slot + 1) % (uint32_t)de->qthrottle[qidx].ring_size;
     }
-    free(snap);
 }
 
 /* ---- DEVICE_LOST handling ----
@@ -3428,7 +3295,6 @@ static void device_lost_hit(DeviceEntry *de, const char *where)
     if (!de || __atomic_exchange_n(&de->device_lost_logged, 1, __ATOMIC_ACQ_REL))
         return;
     fault_report(de);
-    trace_dump();
     fprintf(stderr, "mali-compat: VK_ERROR_DEVICE_LOST in %s\n", where);
     fflush(stderr);
     fsync(2);
@@ -3532,7 +3398,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkQueueSubmit(
     double st0 = stall_threshold() > 0 ? st_now_ms() : 0;
     bc_process_submit(de, submitCount, pSubmits);
     double st_bc = st0 ? st_now_ms() : 0;
-    trace_submit1(queue, submitCount, pSubmits);
 
     int has_cbs = 0;
     if (pSubmits) {
@@ -3550,17 +3415,14 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkQueueSubmit(
     }
     double st_thr = st0 ? st_now_ms() : 0;
 
-    void *snap = has_cbs ? draws_snapshot1(submitCount, pSubmits) : NULL;
     VkResult res = de->next_QueueSubmit(queue, submitCount, pSubmits, fence);
     if (st0) st_submit_done(has_cbs, st0, st_bc, st_thr);
 
     if (res == VK_SUCCESS && has_cbs) {
-        throttle_queue_after_submit(de, queue, qidx, slot, snap);
-        snap = NULL;
+        throttle_queue_after_submit(de, queue, qidx, slot);
     } else if (res == VK_ERROR_DEVICE_LOST) {
         device_lost_hit(de, "vkQueueSubmit");
     }
-    free(snap);
     return res;
 }
 
@@ -3573,7 +3435,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkQueueSubmit2(
     double st0 = stall_threshold() > 0 ? st_now_ms() : 0;
     bc_process_submit2(de, submitCount, pSubmits);
     double st_bc = st0 ? st_now_ms() : 0;
-    trace_submit2(queue, submitCount, pSubmits);
 
     int has_cbs = 0;
     if (pSubmits) {
@@ -3591,17 +3452,14 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkQueueSubmit2(
     }
     double st_thr = st0 ? st_now_ms() : 0;
 
-    void *snap = has_cbs ? draws_snapshot2(submitCount, pSubmits) : NULL;
     VkResult res = de->next_QueueSubmit2(queue, submitCount, pSubmits, fence);
     if (st0) st_submit_done(has_cbs, st0, st_bc, st_thr);
 
     if (res == VK_SUCCESS && has_cbs) {
-        throttle_queue_after_submit(de, queue, qidx, slot, snap);
-        snap = NULL;
+        throttle_queue_after_submit(de, queue, qidx, slot);
     } else if (res == VK_ERROR_DEVICE_LOST) {
         device_lost_hit(de, "vkQueueSubmit2");
     }
-    free(snap);
     return res;
 }
 
@@ -3646,7 +3504,7 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL compat_GetDeviceProcAddr(
         return de->next_CreateSwapchainKHR ? (PFN_vkVoidFunction)compat_vkCreateSwapchainKHR : NULL;
     if (strcmp(pName, "vkQueuePresentKHR") == 0 && stall_threshold() > 0 && de->next_QueuePresentKHR)
         return (PFN_vkVoidFunction)compat_vkQueuePresentKHR;
-    if (strcmp(pName, "vkCreateComputePipelines") == 0 && (getenv("MALI_COMPAT_PIPELINE_CACHE") || trace_enabled()))
+    if (strcmp(pName, "vkCreateComputePipelines") == 0 && getenv("MALI_COMPAT_PIPELINE_CACHE"))
         return de->next_CreateComputePipelines ? (PFN_vkVoidFunction)compat_vkCreateComputePipelines : NULL;
     if (strcmp(pName, "vkCreateBufferView") == 0)
         return de->next_CreateBufferView ? (PFN_vkVoidFunction)compat_vkCreateBufferView : NULL;
@@ -3703,16 +3561,11 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL compat_GetDeviceProcAddr(
         if (strcmp(pName, "vkAllocateDescriptorSets") == 0)
             return de->next_AllocateDescriptorSets ? (PFN_vkVoidFunction)compat_vkAllocateDescriptorSets : NULL;
     }
-    if (crashlog_enabled() || emu_clip_enabled() || trace_enabled()) {
+    if (crashlog_enabled() || emu_clip_enabled()) {
         if (strcmp(pName, "vkCreateShaderModule") == 0)
             return de->next_CreateShaderModule ? (PFN_vkVoidFunction)compat_vkCreateShaderModule : NULL;
         if (strcmp(pName, "vkDestroyShaderModule") == 0)
             return de->next_DestroyShaderModule ? (PFN_vkVoidFunction)compat_vkDestroyShaderModule : NULL;
-    }
-    {
-        PFN_vkVoidFunction trf = trace_device_proc(de, pName);
-        if (trf)
-            return trf;
     }
     {
         PFN_vkVoidFunction bcf = bc_emu_device_proc(de, pName);
@@ -3739,10 +3592,6 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL compat_GetPhysicalDeviceProcAddr
     if (strcmp(pName, "vkGetPhysicalDeviceProperties2") == 0 ||
         strcmp(pName, "vkGetPhysicalDeviceProperties2KHR") == 0)
         return (PFN_vkVoidFunction)compat_vkGetPhysicalDeviceProperties2;
-    if (strcmp(pName, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR") == 0)
-        return (PFN_vkVoidFunction)compat_vkGetPhysicalDeviceSurfaceCapabilitiesKHR;
-    if (strcmp(pName, "vkGetPhysicalDeviceSurfaceCapabilities2KHR") == 0)
-        return (PFN_vkVoidFunction)compat_vkGetPhysicalDeviceSurfaceCapabilities2KHR;
     return bc_emu_physdev_proc(pName);
 }
 
@@ -3773,10 +3622,6 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL compat_GetInstanceProcAddr(
     if (strcmp(pName, "vkGetPhysicalDeviceProperties2") == 0 ||
         strcmp(pName, "vkGetPhysicalDeviceProperties2KHR") == 0)
         return (PFN_vkVoidFunction)compat_vkGetPhysicalDeviceProperties2;
-    if (strcmp(pName, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR") == 0)
-        return (PFN_vkVoidFunction)compat_vkGetPhysicalDeviceSurfaceCapabilitiesKHR;
-    if (strcmp(pName, "vkGetPhysicalDeviceSurfaceCapabilities2KHR") == 0)
-        return (PFN_vkVoidFunction)compat_vkGetPhysicalDeviceSurfaceCapabilities2KHR;
     {
         PFN_vkVoidFunction bcf = bc_emu_physdev_proc(pName);
         if (bcf)

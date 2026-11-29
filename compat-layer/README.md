@@ -13,8 +13,8 @@ around driver crashes observed on the Mali-G925. Inspired by Sky1-Linux's
   `/tmp/mali-vkd3d-<AppID>.log`). `MALI_COMPAT_DEBUG=1` adds verbose logging.
 - On/off variables all follow one rule: a value starting with `1` turns the option on, `0`
   turns it off, anything else (or unset) keeps the default. (`MALI_COMPAT_DEBUG`,
-  `MALI_FORCE_FIFO`, `MALI_FORCE_PREMULT` and `MALI_ZINK_KOPPER_WAYLAND` used to be on as
-  soon as they were set, even to `0`.)
+  `MALI_FORCE_FIFO` and `MALI_ZINK_KOPPER_WAYLAND` used to be on as soon as they were set,
+  even to `0`.)
 
 ## Features
 
@@ -93,21 +93,16 @@ Mali has no BCn (`textureCompressionBC = false`), which DXVK and DX12 games requ
 | `MALI_COMPAT_PIPELINE_CACHE=<file>` | libmali has no on-disk shader cache: every pipeline recompiled on each launch | persistent `VkPipelineCache` (3.4 ms -> 0.08 ms per pipeline), saved every 20 s and at exit; delete after a libmali update |
 | `MALI_COMPAT_MAX_INFLIGHT=N` | unbounded in-flight submits grow libmali's CSF command pool | throttles to N submits in flight |
 | `MALI_COMPAT_FAKE_MULTIVIEWPORT=0` | apps that really use viewport arrays (Blender EEVEE shadows) fault on the faked `multiViewport` | reports the real limit (1 viewport, feature off); default stays faked for DXVK/vkd3d |
-| `MALI_COMPAT_ZINK_SAFE=1` | some libmali extensions / Zink paths trigger CSF faults | hides them (host_image_copy, vertex_input_dynamic_state, extended_dynamic_state3, dynamic_rendering, maintenance6...). **Not** for vkd3d-proton, which requires some of them. `MALI_COMPAT_HIDE_EXTS=a,b` = custom list |
+| `MALI_COMPAT_ZINK_SAFE=1` | some libmali extensions / Zink paths trigger CSF faults | hides them (host_image_copy, vertex_input_dynamic_state, extended_dynamic_state3, dynamic_rendering, maintenance6...). **Not** for vkd3d-proton, which requires some of them. |
 
 ### Diagnostics and safety
 | Variable | Effect |
 |---|---|
-| `MALI_COMPAT_FAULT_REPORT=1` | enables `VK_EXT_device_fault`; on the first DEVICE_LOST writes libmali's report (+ position of the address relative to known buffers) to `/tmp/mali-compat-fault.log` |
+| `MALI_COMPAT_FAULT_REPORT=1` | enables `VK_EXT_device_fault`; on the first DEVICE_LOST writes libmali's report (faulting addresses, vendor fault codes) to `/tmp/mali-compat-fault.log` |
 | `MALI_COMPAT_EXIT_ON_DEVICE_LOST=1` | DEVICE_LOST detected in submits, waits, fence/semaphore queries: kills the process after `MALI_COMPAT_EXIT_DELAY_MS` (3000) instead of running on a dead GPU |
 | `MALI_COMPAT_CRASHLOG=1` | SIGSEGV inside `vkCreateGraphicsPipelines` -> `/tmp/mali-compat-crash.log` + faulty SPIR-V `/tmp/mali-crash-*.spv` |
-| `MALI_COMPAT_DEBUG_DRAWS=1` | logs abnormal draws / render passes to `/tmp/mali-compat-draws.log` (slow: waits for each submit) |
 | `MALI_COMPAT_STALL_MS=N` | logs every `vkQueueSubmit` / GPU wait blocked >= N ms, split into BC work / in-flight throttle / libmali (`stall.inc.c`). `FRAME gap` lines: long intervals between presents. Works in both layer orders: when the WSI layer is above this one (Steam games) its presents arrive as command-buffer-less submits; when it is below (`mali-vk`), `vkQueuePresentKHR` is intercepted (only while this variable is set) |
-| `MALI_COMPAT_TRACE=1` | on DEVICE_LOST, writes the pipelines of the last submits to `/tmp/mali-compat-trace.log` and their SPIR-V to `/tmp/mali-trace-spv/<hash>.spv` (`trace.inc.c`) |
-| `MALI_COMPAT_SKIP_PIPE=<hash>[,...]` | drops draws/dispatches while a pipeline with that stage hash (from the trace) is bound: bisecting a faulting shader. `MALI_COMPAT_SKIP_ARM_FILE=<path>`: skip only while that file exists (checked every 0.5 s) |
 | `MALI_FORCE_FIFO=1` | force FIFO present mode (only when this layer is above the WSI layer: `mali-vk`, not Steam games) |
-| `MALI_FORCE_PREMULT=1` | opaque swapchains created as pre-multiplied alpha (same restriction) |
-| `MALI_COMPAT_NO_PUSH_DESC=1`, `MALI_COMPAT_NO_AFBC=1` | hide `VK_KHR_push_descriptor` / image compression control |
 
 ## Build and tests
 ```sh
@@ -118,13 +113,11 @@ tools/run-tests.sh           # uses build/ if present
 with static libstdc++. Files: `mali_compat_layer.c` (main; includes the others),
 `bc_emu.inc.c` (BC emulation, memory accounting / heap cap / tail padding),
 `bc_cache.inc.c` (disk cache of transcoded textures, xxHash in `xxhash/`), `u64map.inc.c`
-(hash map), `renderpass_diag.inc.c` (attachment-less pass clamp, draw diagnostics),
-`fault.inc.c` (GPU fault report), `clip_emu.inc.c` (ClipDistance rewrite), `stall.inc.c`
-(stall diagnostics), `trace.inc.c` (pipeline trace / skip), `etc_wrap.cpp` (etcpak
-wrapper, etcpak expects BGRA).
+(hash map), `noatt.inc.c` (attachment-less pass clamp), `fault.inc.c` (GPU fault report),
+`clip_emu.inc.c` (ClipDistance rewrite), `stall.inc.c` (stall diagnostics), `etc_wrap.cpp`
+(etcpak wrapper, etcpak expects BGRA).
 
 `tests/` (built and run by `tools/run-tests.sh` unless noted):
-`bc/` BC decode bit-exactness, `clip/` ClipDistance emulation (`clip_cli`: offline rewrite
-of SPIR-V files, manual), `desc/` unwritten descriptors, `noatt/` attachment-less passes (`cb_test`, `pipe_test`, `fault_test`: libmali memory
-measurements, manual), `etc/` ETC2 quality on GPU (`etc_gpu_test`, used by the `bc-cache-*`
+`bc/` BC decode bit-exactness, `clip/` ClipDistance emulation, `desc/` unwritten descriptors,
+`noatt/` attachment-less passes (also the deliberate GPU faults of `--with-faults`), `etc/` ETC2 quality on GPU (`etc_gpu_test`, used by the `bc-cache-*`
 tests, needs upstream etcpak), `perf/` BC upload timing (`tools/run-bench.sh`, `bc-cache-speed`).
