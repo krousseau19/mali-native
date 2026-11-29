@@ -68,10 +68,6 @@ check vkcube-xcb-shm  'SHM images in cached memory'                sh -c "$VK WS
 check wsi-cached-readback 'wrong frames -> OK$'                               $VK "$B/cached_readback_test" 200
 # X11 SHM path (Steam games): frames of 12-18 ms (avg 15) must still give a steady 60 FPS
 check shm-pacing      '= (59|60)\.[0-9] FPS'                  $VK WSI_NO_WAYLAND_BYPASS=1 "$B/pacing_test" 600 12 18
-# window enlarged after swapchain creation (Wine fullscreen at a lower resolution): present
-# must report VK_SUBOPTIMAL_KHR so the game recreates its swapchain (else transparent window)
-check x11-resize-suboptimal 'RESULT: resize OK'             $VK WSI_NO_WAYLAND_BYPASS=1 "$B/pacing_test" 120 0 0 resize
-check x11-tiny-swapchain    'RESULT: resize OK'             $VK WSI_NO_WAYLAND_BYPASS=1 "$B/pacing_test" 120 0 0 tiny
 check vkmark-mailbox  'FPS: ([2-9][0-9]{2}|[0-9]{4,})'          $VK vkmark -b cube:duration=4
 check vkmark-fifo     'FPS: (5[0-9]|6[0-9]|7[0-9])\b'           $VK vkmark -p fifo -b cube:duration=3
 check zink-egl        'renderer: zink.*Mali'               $VK LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink MALI_ZINK_KOPPER_WAYLAND=1 eglinfo -B

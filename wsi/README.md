@@ -39,15 +39,6 @@ patches in this directory. It implements `VK_KHR_wayland_surface`, `VK_KHR_xcb_s
    on a private special-event queue (the original code consumed the app's X events), images
    returned to the app only after their CompleteNotify, 2 presents queued in FIFO, real X
    error logged for `DRI3PixmapFromBuffers`.
-5. **`chromeos-maint1-present-mode-init.patch`** — swapchain_maintenance1 compared present
-   modes with an uninitialised value (Blender).
-6. **`chromeos-x11-resize-suboptimal.patch`** — the X11 swapchain never reported a swapchain
-   whose extent differs from the window: Skyrim at 1280x800 fullscreen under Wine got a 1x1
-   swapchain for a 1920x1200 window (transparent window). Like Mesa's X11 WSI,
-   `vkQueuePresentKHR` now returns `VK_SUBOPTIMAL_KHR` while the window size differs from the
-   swapchain extent (geometry polled without blocking, at most every 250 ms), so the app
-   recreates it; it stops after 3 swapchains with the same mismatch (no recreate loop).
-   Tests: `tests/pacing_test ... resize|tiny`.
 
 ## Environment variables
 | Variable | Effect |
@@ -55,7 +46,6 @@ patches in this directory. It implements `VK_KHR_wayland_surface`, `VK_KHR_xcb_s
 | `DISABLE_WSI_LAYER=1` | disable the layer |
 | `WSI_NO_WAYLAND_BYPASS=1` | X11: no bypass window (DRI3 if available, else SHM) |
 | `WSI_SHM_COHERENT=1` | SHM images in uncached coherent memory (old behaviour) |
-| `WSI_X11_RESIZE_CHECK=0` | do not report `VK_SUBOPTIMAL_KHR` when the X window size differs from the swapchain extent (`chromeos-x11-resize-suboptimal.patch`: Wine fullscreen at a lower resolution than the screen gave a transparent window) |
 | `WSI_SHM_VSYNC`, `WSI_SHM_NO_PRESENT` | SHM presenter pacing / Present extension tweaks |
 | `WSI_WAYLAND_LEGACY_MAILBOX=1` | commit every frame (old MAILBOX) |
 | `WSI_WAYLAND_MAILBOX_IMAGES=N` | minimum MAILBOX images (2..16, default 6) |
