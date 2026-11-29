@@ -106,7 +106,7 @@ repository; Proton is installed from Steam (step 4).
 sudo pacman -S --needed git base-devel cmake ninja meson python patchelf pkgconf curl \
     wayland wayland-protocols libdrm libxcb libx11 libxrandr xcb-util xcb-util-keysyms \
     vulkan-icd-loader vulkan-tools shaderc spirv-tools glslang mesa mesa-utils \
-    xorg-xwayland xorg-xdpyinfo xorg-xwininfo xorg-xwd
+    xorg-xwayland xorg-xdpyinfo xorg-xwininfo xorg-xwd xxhash
 
 # 2. Repository
 git clone https://github.com/krousseau19/mali-native.git ~/mali-native && cd ~/mali-native
@@ -231,7 +231,8 @@ tools/run-bench.sh             # optional: performance measurements (docs/PERFOR
 ```
 Builds are reproducible (same binary each time). Pinned sources (`tools/lib.sh` clones them
 to `~/src` when missing): Vulkan-Headers v1.4.304, Sky1-Linux/vulkan-wsi-layer ce919e2,
-etcpak 3d716e1 (benchmarks and the bc-cache tests), vkmark 83a128d.
+etcpak 3d716e1 and bcdec 80859ed (compat layer, tests, benchmarks), vkmark 83a128d; xxHash
+comes from the `xxhash` package.
 Installation history: `/usr/local/lib/mali-native/INSTALL_LOG`.
 
 ## Uninstall
@@ -271,9 +272,12 @@ MIT (`LICENSE`) for the code of this repository. No Chard code is included. Thir
 keeps its own license:
 
 - `wsi/`: patches for [Sky1-Linux/vulkan-wsi-layer](https://github.com/Sky1-Linux/vulkan-wsi-layer) (MIT, fork of Arm's vulkan-wsi-layer).
-- `compat-layer/bcdec.h`: [bcdec](https://github.com/iOrange/bcdec) (MIT / public domain).
-- `compat-layer/etcpak/`: [etcpak](https://github.com/wolfpld/etcpak) (BSD-3-Clause, `LICENSE.txt`).
-- `compat-layer/xxhash/xxhash.h`: [xxHash](https://github.com/Cyan4973/xxHash) 0.8.x (BSD-2-Clause, `LICENSE.txt`).
+- The prebuilt `compat-layer/libVkLayer_mali_compat.so` contains code of
+  [bcdec](https://github.com/iOrange/bcdec) (MIT / public domain),
+  [etcpak](https://github.com/wolfpld/etcpak) (BSD-3-Clause) and
+  [xxHash](https://github.com/Cyan4973/xxHash) (BSD-2-Clause). Their sources are not stored
+  here: `compat-layer/build.sh` clones bcdec and etcpak at pinned commits, xxHash is the
+  `xxhash` package.
 - `tools/install.sh lmstudio` builds llama.cpp's Vulkan backend from [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT); nothing of it is stored here.
 - libmali and libc++ come from the user's ChromeOS, sommelier and bwrap from the user's Chard
   installation; they are not distributed here.

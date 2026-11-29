@@ -22,9 +22,10 @@ SOFTWARE.
 
 ---------------------------------------------------------------------------
 Third-party components keep their own licenses (see "License" and "Credits"
-in README.md): wsi/ patches apply to vulkan-wsi-layer (MIT),
-compat-layer/bcdec.h (MIT / public domain), compat-layer/etcpak/ (BSD-3-Clause,
-etcpak/LICENSE.txt), compat-layer/xxhash/ (BSD-2-Clause, xxhash/LICENSE.txt).
+in README.md): wsi/ patches apply to vulkan-wsi-layer (MIT). The prebuilt
+compat-layer/libVkLayer_mali_compat.so contains code of bcdec (MIT / public domain,
+https://github.com/iOrange/bcdec), etcpak (BSD-3-Clause, https://github.com/wolfpld/etcpak)
+and xxHash (BSD-2-Clause, https://github.com/Cyan4973/xxHash), not stored here.
 
 This project is an add-on for Chard (https://github.com/shadowed1/Chard,
 GPL-3.0, by shadowed1) and contains no Chard code.

@@ -109,15 +109,16 @@ Mali has no BCn (`textureCompressionBC = false`), which DXVK and DX12 games requ
 sh compat-layer/build.sh     # -> compat-layer/build/libVkLayer_mali_compat.so (reproducible)
 tools/run-tests.sh           # uses build/ if present
 ```
-`build.sh` compiles etcpak (C++, `etcpak/`, BSD-3) into a static archive and links the C layer
-with static libstdc++. Files: `mali_compat_layer.c` (main; includes the others),
+`build.sh` compiles etcpak's ETC2/EAC encoder (C++, BSD-3, upstream `3d716e1` cloned by
+`tools/lib.sh`) into a static archive and links the C layer with static libstdc++. Also
+needed: bcdec (`80859ed`, cloned the same way) and the `xxhash` package (header only). Files: `mali_compat_layer.c` (main; includes the others),
 `bc_emu.inc.c` (BC emulation, memory accounting / heap cap / tail padding),
-`bc_cache.inc.c` (disk cache of transcoded textures, xxHash in `xxhash/`), `u64map.inc.c`
+`bc_cache.inc.c` (disk cache of transcoded textures, xxHash), `u64map.inc.c`
 (hash map), `noatt.inc.c` (attachment-less pass clamp), `fault.inc.c` (GPU fault report),
 `clip_emu.inc.c` (ClipDistance rewrite), `stall.inc.c` (stall diagnostics), `etc_wrap.cpp`
 (etcpak wrapper, etcpak expects BGRA).
 
 `tests/` (built and run by `tools/run-tests.sh` unless noted):
 `bc/` BC decode bit-exactness, `clip/` ClipDistance emulation, `desc/` unwritten descriptors,
-`noatt/` attachment-less passes (also the deliberate GPU faults of `--with-faults`), `etc/` ETC2 quality on GPU (`etc_gpu_test`, used by the `bc-cache-*`
-tests, needs upstream etcpak), `perf/` BC upload timing (`tools/run-bench.sh`, `bc-cache-speed`).
+`noatt/` attachment-less passes (also the deliberate GPU faults of `--with-faults`), `etc/`
+ETC2 quality on GPU (`etc_gpu_test`, used by the `bc-cache-*` tests), `perf/` BC upload timing (`tools/run-bench.sh`, `bc-cache-speed`).

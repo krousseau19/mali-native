@@ -34,10 +34,11 @@ for f in "$L"/*.so; do echo "  $(basename "$f") $(sha256sum "$f" | cut -c1-16)";
 
 # ---- build the tests ----
 T=$REPO/compat-layer/tests
-CC="gcc -O1 -I$VKH/include -I$REPO/compat-layer"
+CC="gcc -O1 -I$VKH/include -I$BCDEC -I$REPO/compat-layer"
 (
   set -e
   ensure_vkh
+  ensure_bcdec
   $CC -o "$B/bc_test" "$T/bc/bc_test.c" -lvulkan -lm
   $CC -o "$B/clip_gpu_test" "$T/clip/clip_gpu_test.c" -lvulkan -lm
   $CC -o "$B/desc_test" "$T/desc/desc_test.c" -lvulkan -lm
@@ -150,7 +151,7 @@ check wrapper-vkd3d-defaults '^INFLIGHT=3 TRANSCODE=1 FL=12_0 TEXEL=1 BC=1 RB2=1
 ensure_etcpak > "$LOG/etcpak-clone.txt" 2>&1
 if [ -f "$ETCPAK/ProcessDxtc.cpp" ] && (
     E=$ETCPAK; X="$E/ProcessDxtc.cpp $E/bc7enc.cpp $E/Tables.cpp $E/ProcessRGB.cpp $E/Dither.cpp"
-    g++ -O2 -std=c++17 -w -I"$VKH/include" -I"$E" -o "$B/etc_gpu_test" "$T/etc/etc_gpu_test.cpp" $X -lvulkan -lpthread &&
+    g++ -O2 -std=c++17 -w -I"$VKH/include" -I"$BCDEC" -I"$E" -o "$B/etc_gpu_test" "$T/etc/etc_gpu_test.cpp" $X -lvulkan -lpthread &&
     g++ -O2 -std=c++17 -w -I"$VKH/include" -I"$E" -o "$B/bc_upload_perf" "$T/perf/bc_upload_perf.cpp" $X -lvulkan -lpthread &&
     glslc "$T/etc/fetch.comp" -o "$B/fetch.spv" ) > "$LOG/build-bccache.txt" 2>&1; then
 BCC="$VK MALI_COMPAT_EMULATE_BC=1 MALI_COMPAT_BC_TRANSCODE=1 XDG_CACHE_HOME=$W/xdg MALI_COMPAT_BC_CACHE_MIN_KB=0"

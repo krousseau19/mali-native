@@ -22,7 +22,7 @@
  * MALI_COMPAT_BC_CACHE=0 disables it.
  */
 #define XXH_INLINE_ALL
-#include "xxhash/xxhash.h"
+#include <xxhash.h>   /* Arch package xxhash */
 #include <errno.h>
 #include <sched.h>
 #include <sys/mman.h>
