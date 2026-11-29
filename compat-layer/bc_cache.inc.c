@@ -73,8 +73,7 @@ static int bcc_enabled(void)
         return g_bcc_on;
     pthread_mutex_lock(&g_bcc_lock);
     if (g_bcc_on < 0) {
-        const char *e = getenv("MALI_COMPAT_BC_CACHE");
-        int on = !(e && e[0] == '0');
+        int on = env_flag("MALI_COMPAT_BC_CACHE", 1);
         const char *xdg = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
         const char *dir = getenv("MALI_COMPAT_BC_CACHE_DIR");
         if (dir && dir[0] == '/')
@@ -291,7 +290,8 @@ static void bcc_store(uint64_t lo, uint64_t hi, uint8_t *data, size_t size)
 static void bcc_report(int force)
 {
     static double last;
-    if (!bcc_enabled()) return;
+    /* never initialises the cache: nothing to report if no BC texture was transcoded */
+    if (__atomic_load_n(&g_bcc_on, __ATOMIC_ACQUIRE) <= 0) return;
     uint64_t h = __atomic_load_n(&g_bcc_hits, __ATOMIC_RELAXED), m = __atomic_load_n(&g_bcc_misses, __ATOMIC_RELAXED);
     if (!h && !m) return;
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);

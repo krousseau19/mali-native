@@ -33,13 +33,16 @@ Check with `tools/run-tests.sh` first.
 
 ```
 Vulkan app ──────────────┐
-                         ├─> Vulkan loader ─> compat layer ─> dmabuf-export layer ─> WSI layer ─> libmali copy ─> /dev/mali0
-OpenGL app ─> Mesa Zink ─┘                    (compat-layer/)  (opt-in)              (wsi/)       (vk/)
+                         ├─> Vulkan loader ─> WSI layer + compat layer (+ dmabuf-export, opt-in) ─> libmali copy ─> /dev/mali0
+OpenGL app ─> Mesa Zink ─┘                    (wsi/)      (compat-layer/)                           (vk/)
 ```
-Order as built by the Vulkan loader (`VK_LOADER_DEBUG=layer`): the compat layer sees the
-app's calls first (including `vkCreateSwapchainKHR`); the WSI layer's own submits and
-allocations go straight to libmali. Arch's `VK_LAYER_MESA_device_select` (system-wide
-implicit layer) also sits just above libmali.
+The loader orders implicit layers by directory listing order, so the order between the WSI
+and compat layers is **not fixed** (`VK_LOADER_DEBUG=layer` shows it). On the reference
+machine: with `mali-vk` the compat layer is above the WSI layer; inside Steam's
+pressure-vessel container (all Steam games), which copies the manifests under new names,
+the WSI layer is above. The compat layer works in both orders, except that its swapchain
+options (`MALI_FORCE_FIFO`, `MALI_FORCE_PREMULT`) only apply when it is above the WSI layer.
+Arch's `VK_LAYER_MESA_device_select` (system-wide implicit layer) is also in the chain.
 - WSI layer: Wayland/X11 surfaces and swapchains (libmali only has headless surfaces).
 - compat layer: features that Zink, DXVK and vkd3d-proton require but libmali lacks, BC
   texture emulation, workarounds for driver crashes, safety (exit on GPU fault).
@@ -184,7 +187,7 @@ Set them before the command or in the Steam launch options (`VAR=value mali-vkd3
 | `DISABLE_MALI_COMPAT=1` / `DISABLE_WSI_LAYER=1` | disable the compat / WSI layer |
 | `MALI_COMPAT_DEBUG=1` | compat layer log on stderr |
 | `WSI_NO_WAYLAND_BYPASS=1` | X11 apps present into their Xwayland window (default in game wrappers: the bypass window gets no input) |
-| `MALI_FORCE_FIFO=1` | force vsync (FIFO present mode) |
+| `MALI_FORCE_FIFO=1` | force vsync (FIFO present mode); `mali-vk` apps only, no effect in Steam games (see "How it works") |
 | `MALI_COMPAT_EXIT_ON_DEVICE_LOST=1` | kill the process 3 s after a GPU fault (default in game wrappers) |
 | `MALI_COMPAT_HEAP_SIZE_MB=N` | VRAM size reported to games (`mali-vkd3d`: 4096 / 2048 / 1024 on 16 / 8 / 4 GB machines) |
 | `MALI_MEM_PROFILE=small\|medium\|large` | force the memory profile (default: from the RAM size, see `steam/README.md`) |

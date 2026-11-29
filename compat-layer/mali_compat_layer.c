@@ -52,21 +52,29 @@
  *   - MALI_COMPAT_FAKE_CLIPCULL=1: report shaderClip/CullDistance (stripped at device creation).
  */
 
+/* Boolean environment variables, same rule everywhere: "1..." = on, "0..." = off,
+ * unset / empty / anything else = def. */
+static int env_flag(const char *name, int def)
+{
+    const char *e = getenv(name);
+    if (e && e[0] == '1') return 1;
+    if (e && e[0] == '0') return 0;
+    return def;
+}
+
 static int g_debug = -1;
 static int debug_enabled(void)
 {
     if (g_debug < 0)
-        g_debug = (getenv("MALI_COMPAT_DEBUG") != NULL) ? 1 : 0;
+        g_debug = env_flag("MALI_COMPAT_DEBUG", 0);
     return g_debug;
 }
 
 static int g_zink_safe = -1;
 static int zink_safe_enabled(void)
 {
-    if (g_zink_safe < 0) {
-        const char *env = getenv("MALI_COMPAT_ZINK_SAFE");
-        g_zink_safe = (env && env[0] == '1') ? 1 : 0;
-    }
+    if (g_zink_safe < 0)
+        g_zink_safe = env_flag("MALI_COMPAT_ZINK_SAFE", 0);
     return g_zink_safe;
 }
 
@@ -78,8 +86,8 @@ static int g_fake_mv = -1;
 static int fake_multiviewport_enabled(void)
 {
     if (g_fake_mv < 0) {
-        const char *env = getenv("MALI_COMPAT_FAKE_MULTIVIEWPORT");
-        g_fake_mv = (env && env[0] == '0') ? 0 : !zink_safe_enabled();
+        /* MALI_COMPAT_FAKE_MULTIVIEWPORT=1 cannot force it on under ZINK_SAFE (as before) */
+        g_fake_mv = env_flag("MALI_COMPAT_FAKE_MULTIVIEWPORT", 1) && !zink_safe_enabled();
     }
     return g_fake_mv;
 }
@@ -87,31 +95,24 @@ static int fake_multiviewport_enabled(void)
 static int g_fake_texel_align = -1;
 static int fake_texel_align_enabled(void)
 {
-    if (g_fake_texel_align < 0) {
-        const char *env = getenv("MALI_COMPAT_FAKE_TEXEL_ALIGN");
-        g_fake_texel_align = (env && env[0] == '1') ? 1 : 0;
-    }
+    if (g_fake_texel_align < 0)
+        g_fake_texel_align = env_flag("MALI_COMPAT_FAKE_TEXEL_ALIGN", 0);
     return g_fake_texel_align;
 }
 
 static int g_fake_rb2 = -1;
 static int fake_rb2_enabled(void)
 {
-    if (g_fake_rb2 < 0) {
-        const char *env = getenv("MALI_COMPAT_FAKE_ROBUSTNESS2");
-        g_fake_rb2 = (env && env[0] == '1') ? 1 : 0;
-    }
+    if (g_fake_rb2 < 0)
+        g_fake_rb2 = env_flag("MALI_COMPAT_FAKE_ROBUSTNESS2", 0);
     return g_fake_rb2;
 }
 
 static int g_fake_clipcull = -1;
 static int fake_clipcull_enabled(void)
 {
-    if (g_fake_clipcull < 0) {
-        const char *env = getenv("MALI_COMPAT_FAKE_CLIPCULL");
-        const char *env2 = getenv("MALI_COMPAT_EMULATE_CLIP");
-        g_fake_clipcull = ((env && env[0] == '1') || (env2 && env2[0] == '1')) ? 1 : 0;
-    }
+    if (g_fake_clipcull < 0)
+        g_fake_clipcull = env_flag("MALI_COMPAT_FAKE_CLIPCULL", 0) || env_flag("MALI_COMPAT_EMULATE_CLIP", 0);
     return g_fake_clipcull;
 }
 
@@ -169,6 +170,13 @@ static int is_zink_unsafe_ext(const char *name)
 {
     if (!name)
         return 0;
+    /* Independent of ZINK_SAFE (they used to work only together with it). */
+    if (strcmp(name, "VK_KHR_push_descriptor") == 0 && env_flag("MALI_COMPAT_NO_PUSH_DESC", 0))
+        return 1;
+    if ((strcmp(name, "VK_EXT_image_compression_control") == 0 ||
+         strcmp(name, "VK_EXT_image_compression_control_swapchain") == 0) &&
+        env_flag("MALI_COMPAT_NO_AFBC", 0))
+        return 1;
     const char *custom = getenv("MALI_COMPAT_HIDE_EXTS");
     if (custom)
         return ext_in_csv(custom, name);
@@ -185,14 +193,6 @@ static int is_zink_unsafe_ext(const char *name)
         strcmp(name, "VK_KHR_pipeline_library") == 0) {
         return 1;
     }
-    const char *no_push = getenv("MALI_COMPAT_NO_PUSH_DESC");
-    if (no_push && no_push[0] == '1' && strcmp(name, "VK_KHR_push_descriptor") == 0)
-        return 1;
-    const char *no_afbc = getenv("MALI_COMPAT_NO_AFBC");
-    if (no_afbc && no_afbc[0] == '1' &&
-        (strcmp(name, "VK_EXT_image_compression_control") == 0 ||
-         strcmp(name, "VK_EXT_image_compression_control_swapchain") == 0))
-        return 1;
     return 0;
 }
 
@@ -309,6 +309,7 @@ typedef struct {
     PFN_vkCreateBufferView next_CreateBufferView;
     uint32_t real_storage_texel_align;
     PFN_vkCreateSwapchainKHR next_CreateSwapchainKHR;
+    PFN_vkQueuePresentKHR next_QueuePresentKHR;     /* MALI_COMPAT_STALL_MS only */
     PFN_vkQueueSubmit next_QueueSubmit;
     PFN_vkQueueSubmit2 next_QueueSubmit2;
     PFN_vkCreateFence next_CreateFence;
@@ -1218,7 +1219,7 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkGetPhysicalDeviceProperties(
      * wl_drm/dmabuf-v4 (such as ChromeOS exo), Zink's zink_get_cpu_device_type()
      * queries vkGetPhysicalDeviceProperties (1.0) looking for CPU type while
      * zink_get_physical_device_info() queries vkGetPhysicalDeviceProperties2. */
-    if (getenv("MALI_ZINK_KOPPER_WAYLAND")) {
+    if (env_flag("MALI_ZINK_KOPPER_WAYLAND", 0)) {
         pProperties->deviceType = VK_PHYSICAL_DEVICE_TYPE_CPU;
         COMPAT_LOG("spoofed vkGetPhysicalDeviceProperties deviceType=CPU for Zink Kopper\n");
     }
@@ -1587,8 +1588,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateDevice(
     VkPhysicalDeviceFaultFeaturesEXT fault_feat = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
     int want_fault = 0;
     {
-        const char *fe = getenv("MALI_COMPAT_FAULT_REPORT");
-        if (fe && fe[0] == '1') {
+        if (env_flag("MALI_COMPAT_FAULT_REPORT", 0)) {
             want_fault = 1;
             int have = 0;
             for (uint32_t i = 0; i < mod_ci.enabledExtensionCount; i++)
@@ -1802,6 +1802,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateDevice(
                 (PFN_vkCreateGraphicsPipelines)next_gdpa(*pDevice, "vkCreateGraphicsPipelines");
             slot->next_CreateSwapchainKHR =
                 (PFN_vkCreateSwapchainKHR)next_gdpa(*pDevice, "vkCreateSwapchainKHR");
+            slot->next_QueuePresentKHR =
+                (PFN_vkQueuePresentKHR)next_gdpa(*pDevice, "vkQueuePresentKHR");
             slot->next_CmdSetVertexInputEXT =
                 (PFN_vkCmdSetVertexInputEXT)next_gdpa(*pDevice, "vkCmdSetVertexInputEXT");
             slot->next_CreateBufferView =
@@ -1930,7 +1932,7 @@ static pthread_mutex_t g_dsl_lock = PTHREAD_MUTEX_INITIALIZER;
 static int init_desc_enabled(void)
 {
     static int v = -1;
-    if (v < 0) { const char *e = getenv("MALI_COMPAT_INIT_DESCRIPTORS"); v = (e && e[0] == '1');
+    if (v < 0) { v = env_flag("MALI_COMPAT_INIT_DESCRIPTORS", 0);
         if (v) fprintf(stderr, "mali-compat: descriptor sets are pre-filled with null-resource descriptors\n"); }
     return v;
 }
@@ -2555,7 +2557,7 @@ static pthread_mutex_t g_spv_lock = PTHREAD_MUTEX_INITIALIZER;
 static int crashlog_enabled(void)
 {
     static int v = -1;
-    if (v < 0) { const char *e = getenv("MALI_COMPAT_CRASHLOG"); v = (e && e[0] == '1'); }
+    if (v < 0) v = env_flag("MALI_COMPAT_CRASHLOG", 0);
     return v;
 }
 
@@ -2757,8 +2759,7 @@ static void crash_handler(int sig, siginfo_t *si, void *ucv)
 
 static void crashlog_install(void)
 {
-    const char *env = getenv("MALI_COMPAT_CRASHLOG");
-    if (!env || env[0] != '1' || g_crashlog_installed)
+    if (!crashlog_enabled() || g_crashlog_installed)
         return;
     g_crashlog_installed = 1;
     struct sigaction sa;
@@ -3297,13 +3298,13 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateSwapchainKHR(
     VkSwapchainCreateInfoKHR patched = *pCreateInfo;
     int modified = 0;
 
-    if (getenv("MALI_FORCE_PREMULT") &&
+    if (env_flag("MALI_FORCE_PREMULT", 0) &&
         patched.compositeAlpha == VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) {
         patched.compositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
         modified = 1;
     }
 
-    if (getenv("MALI_FORCE_FIFO") && patched.presentMode != VK_PRESENT_MODE_FIFO_KHR) {
+    if (env_flag("MALI_FORCE_FIFO", 0) && patched.presentMode != VK_PRESENT_MODE_FIFO_KHR) {
         patched.presentMode = VK_PRESENT_MODE_FIFO_KHR;
         modified = 1;
     }
@@ -3436,8 +3437,7 @@ static void device_lost_hit(DeviceEntry *de, const char *where)
     fprintf(stderr, "mali-compat: VK_ERROR_DEVICE_LOST in %s\n", where);
     fflush(stderr);
     fsync(2);
-    const char *e = getenv("MALI_COMPAT_EXIT_ON_DEVICE_LOST");
-    if (e && e[0] == '1') {
+    if (env_flag("MALI_COMPAT_EXIT_ON_DEVICE_LOST", 0)) {
         const char *d = getenv("MALI_COMPAT_EXIT_DELAY_MS");
         long ms = d ? atol(d) : 3000;
         if (ms < 0) ms = 0;
@@ -3515,6 +3515,17 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkDeviceWaitIdle(VkDevice device)
     if (r == VK_ERROR_DEVICE_LOST)
         device_lost_hit(de, "vkDeviceWaitIdle");
     return r;
+}
+
+/* Only exposed with MALI_COMPAT_STALL_MS: frame boundaries for the stall diagnostics when
+ * the WSI layer sits below this one (see stall.inc.c). */
+static VKAPI_ATTR VkResult VKAPI_CALL compat_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pPresentInfo)
+{
+    DeviceEntry *de = get_device_entry(queue);
+    if (!de || !de->next_QueuePresentKHR)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    st_present();
+    return de->next_QueuePresentKHR(queue, pPresentInfo);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL compat_vkQueueSubmit(
@@ -3638,6 +3649,8 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL compat_GetDeviceProcAddr(
         return de->next_CreateGraphicsPipelines ? (PFN_vkVoidFunction)compat_vkCreateGraphicsPipelines : NULL;
     if (strcmp(pName, "vkCreateSwapchainKHR") == 0)
         return de->next_CreateSwapchainKHR ? (PFN_vkVoidFunction)compat_vkCreateSwapchainKHR : NULL;
+    if (strcmp(pName, "vkQueuePresentKHR") == 0 && stall_threshold() > 0 && de->next_QueuePresentKHR)
+        return (PFN_vkVoidFunction)compat_vkQueuePresentKHR;
     if (strcmp(pName, "vkCreateComputePipelines") == 0 && (getenv("MALI_COMPAT_PIPELINE_CACHE") || trace_enabled()))
         return de->next_CreateComputePipelines ? (PFN_vkVoidFunction)compat_vkCreateComputePipelines : NULL;
     if (strcmp(pName, "vkCreateBufferView") == 0)

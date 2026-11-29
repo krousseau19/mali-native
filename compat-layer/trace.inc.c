@@ -96,8 +96,7 @@ static int trace_enabled(void)
 {
     static int v = -1;
     if (v < 0) {
-        const char *e = getenv("MALI_COMPAT_TRACE");
-        v = (e && e[0] == '1') || trace_skip_count() > 0;
+        v = env_flag("MALI_COMPAT_TRACE", 0) || trace_skip_count() > 0;
         if (v) fprintf(stderr, "mali-compat: TRACE enabled (pipelines in flight dumped on DEVICE_LOST)\n");
     }
     return v;

@@ -31,8 +31,7 @@ static int g_emu_bc = -1;
 static int emu_bc_enabled(void)
 {
     if (g_emu_bc < 0) {
-        const char *env = getenv("MALI_COMPAT_EMULATE_BC");
-        g_emu_bc = (env && env[0] == '1') ? 1 : 0;
+        g_emu_bc = env_flag("MALI_COMPAT_EMULATE_BC", 0);
         if (g_emu_bc)
             fprintf(stderr, "mali-compat: BCn texture emulation ENABLED (CPU decode at submit)\n");
     }
@@ -65,8 +64,7 @@ static int bc_transcode_enabled(void)
 {
     static int v = -1;
     if (v < 0) {
-        const char *e = getenv("MALI_COMPAT_BC_TRANSCODE");
-        v = (e && e[0] == '1');
+        v = env_flag("MALI_COMPAT_BC_TRANSCODE", 0);
         if (v)
             fprintf(stderr, "mali-compat: BCn -> ETC2/EAC transcoding ENABLED (BC6H / SNORM stay uncompressed)\n");
     }
@@ -1577,8 +1575,7 @@ static int bc_src_copy_enabled(void)
 {
     static int v = -1;
     if (v < 0) {
-        const char *e = getenv("MALI_COMPAT_BC_SRC_COPY");
-        v = !(e && e[0] == '0');
+        v = env_flag("MALI_COMPAT_BC_SRC_COPY", 1);
     }
     return v;
 }
@@ -1640,9 +1637,8 @@ static const cpu_set_t *bc_helper_cpus(void)
     pthread_mutex_lock(&lk);
     if (g_bc_cpus_ok < 0) {
         int ok = 0;
-        const char *e = getenv("MALI_COMPAT_BC_AFFINITY");
         cpu_set_t allowed;
-        if (!(e && e[0] == '0') && sched_getaffinity(0, sizeof allowed, &allowed) == 0) {
+        if (env_flag("MALI_COMPAT_BC_AFFINITY", 1) && sched_getaffinity(0, sizeof allowed, &allowed) == 0) {
             int cap[CPU_SETSIZE > 1024 ? 1024 : CPU_SETSIZE], maxc = 0, minc = 1 << 30, n = 0;
             for (int c = 0; c < (int)(sizeof cap / sizeof cap[0]); c++) {
                 cap[c] = -1;
@@ -1802,7 +1798,7 @@ static void bc_process_submit2(DeviceEntry *de, uint32_t n, const VkSubmitInfo2 
 static int draws_debug(void)
 {
     static int v = -1;
-    if (v < 0) { const char *e = getenv("MALI_COMPAT_DEBUG_DRAWS"); v = (e && e[0] == '1');
+    if (v < 0) { v = env_flag("MALI_COMPAT_DEBUG_DRAWS", 0);
         if (v) fprintf(stderr, "mali-compat: DRAW DIAGNOSTICS enabled -> /tmp/mali-compat-draws.log (slow)\n"); }
     return v;
 }
@@ -1868,7 +1864,7 @@ static VKAPI_ATTR void VKAPI_CALL dbg_vkCmdDrawIndexedIndirectCount(VkCommandBuf
 static int clamp_noatt_enabled(void)
 {
     static int v = -1;
-    if (v < 0) { const char *e = getenv("MALI_COMPAT_CLAMP_NOATT"); v = (e && e[0] == '1'); }
+    if (v < 0) v = env_flag("MALI_COMPAT_CLAMP_NOATT", 0);
     return v;
 }
 static uint32_t g_vp_max_w = 0, g_vp_max_h = 0;
