@@ -116,11 +116,12 @@ tools/run-tests.sh           # uses build/ if present
 ```
 `build.sh` compiles etcpak (C++, `etcpak/`, BSD-3) into a static archive and links the C layer
 with static libstdc++. Files: `mali_compat_layer.c` (main; includes the others),
-`bc_emu.inc.c` (BC emulation, memory accounting / heap cap / tail padding, attachment-less
-pass clamp, draw diagnostics, fault report), `bc_cache.inc.c` (disk cache of transcoded
-textures, xxHash in `xxhash/`), `clip_emu.inc.c` (ClipDistance rewrite),
-`stall.inc.c` (stall diagnostics), `trace.inc.c`
-(pipeline trace / skip), `etc_wrap.cpp` (etcpak wrapper, etcpak expects BGRA).
+`bc_emu.inc.c` (BC emulation, memory accounting / heap cap / tail padding),
+`bc_cache.inc.c` (disk cache of transcoded textures, xxHash in `xxhash/`), `u64map.inc.c`
+(hash map), `renderpass_diag.inc.c` (attachment-less pass clamp, draw diagnostics),
+`fault.inc.c` (GPU fault report), `clip_emu.inc.c` (ClipDistance rewrite), `stall.inc.c`
+(stall diagnostics), `trace.inc.c` (pipeline trace / skip), `etc_wrap.cpp` (etcpak
+wrapper, etcpak expects BGRA).
 
 `tests/` (built and run by `tools/run-tests.sh` unless noted):
 `bc/` BC decode bit-exactness, `clip/` ClipDistance emulation (`clip_cli`: offline rewrite
