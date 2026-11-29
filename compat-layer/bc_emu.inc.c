@@ -179,7 +179,10 @@ typedef struct {
 
 static pthread_mutex_t g_bc_lock = PTHREAD_MUTEX_INITIALIZER;
 
-/* ---- GPU memory accounting (always logged in 256 MiB steps) ---- */
+/* ---- GPU memory accounting (always logged in 256 MiB steps) ----
+ * Going up, every new step is logged; going down, only once the total is half a step
+ * (128 MiB) below the last logged step, so an app oscillating around a boundary
+ * (e.g. alloc 2048 / free 2039 MiB in a loop) does not flood the log. */
 static int64_t g_mem_app = 0, g_mem_app_peak = 0, g_mem_stage = 0, g_mem_bcimg = 0;
 static int64_t g_mem_app_count = 0, g_bcimg_count = 0, g_mem_dedicated = 0;
 static int64_t g_mem_last_report = 0;
@@ -191,6 +194,8 @@ static void mem_report(const char *why)
     int64_t last = __atomic_load_n(&g_mem_last_report, __ATOMIC_RELAXED);
     if (step == last)
         return;
+    if (step < last && total > (last << 28) - (1ll << 27))
+        return;                                       /* hysteresis on the way down */
     if (!__atomic_compare_exchange_n(&g_mem_last_report, &last, step, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
         return;
     time_t now = time(NULL);
