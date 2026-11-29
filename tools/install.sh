@@ -42,6 +42,7 @@ if [ $TEST = 1 ]; then
         echo "$out" | tail -1 ;;
     esac
 fi
+sudo -n mkdir -p "$I/layers" /usr/local/bin
 for c in $COMPS; do
     case "$c" in
         vk) continue ;;
