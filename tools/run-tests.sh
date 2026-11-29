@@ -6,6 +6,8 @@
 #   tools/run-tests.sh --with-faults adds tests that DELIBERATELY cause a GPU fault (DEVICE_LOST)
 #   tools/run-tests.sh --with-dri3   adds the DRI3 zero-copy tests (test Xwayland on Zink, ~30 s)
 # Needs an installed libmali ICD (tools/install.sh vk) and vkmark (vkmark/build-vkmark.sh).
+# container-* tests run inside Steam's pressure-vessel (the layer order games get) when the
+# Steam Linux Runtime 4 arm64 is installed; skipped otherwise.
 # Exit code 0 = all OK. Detailed logs in the directory printed at the end (kept on failure).
 set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -81,6 +83,33 @@ for m in mem dpool; do
 check defer-$m        "RESULT: OK \\(no fault\\) mode $m acc=3000$"   $VK MALI_COMPAT_DEFER_DESTROY=1 MALI_COMPAT_EMULATE_BC=1 ./uaf_test $m
 done
 check noatt-4096x256  '4096000 fragments \(expected 4096000\)'   $VK ./noatt_test 4096 4096 256
+# ---- Steam container (pressure-vessel): the layer order every Steam game gets ----
+# pressure-vessel copies the layer manifests under new names, so the loader's order differs
+# from the one above (on the reference machine: WSI above compat in the container, below with
+# mali-vk). Same layers under test, one container start (~10 s) running several tests.
+RT="${MALI_STEAM_RUNTIME:-$HOME/.local/share/Steam/steamapps/common/SteamLinuxRuntime_4-arm64}"
+PVBWRAP=/usr/local/bubblepatch/bin/bwrap
+if [ -x "$RT/_v2-entry-point" ] && [ -x "$PVBWRAP" ]; then
+    env PRESSURE_VESSEL_BWRAP=$PVBWRAP DISABLE_VK_LAYER_VALVE_steam_fossilize_1=1 \
+        VK_DRIVER_FILES=$ICD VK_ICD_FILENAMES=$ICD VK_ADD_IMPLICIT_LAYER_PATH=$L \
+        timeout 300 "$RT/_v2-entry-point" --verb=run -- sh -c "
+        cd '$B'
+        VK_LOADER_DEBUG=layer WSI_NO_WAYLAND_BYPASS=1 ./pacing_test 600 12 18 > '$LOG/ct-pacing.out' 2>&1
+        MALI_COMPAT_EMULATE_BC=1 MALI_COMPAT_BC_TRANSCODE=0 ./bc_test > '$LOG/ct-bc.out' 2>&1
+        MALI_COMPAT_INIT_DESCRIPTORS=1 ./desc_test 0 > '$LOG/ct-desc.out' 2>&1
+        ./noatt_test 4096 4096 256 > '$LOG/ct-noatt.out' 2>&1" > "$LOG/container.txt" 2>&1
+    check container-shm-pacing '= (59|60)\.[0-9] FPS'                 cat "$LOG/ct-pacing.out"
+    check container-bc-decode  'RESULT: ALL OK'                       cat "$LOG/ct-bc.out"
+    check container-desc       'read without fault'                   cat "$LOG/ct-desc.out"
+    check container-noatt      '4096000 fragments \(expected 4096000\)' cat "$LOG/ct-noatt.out"
+    # informational (not a failure: the order depends on the machine's directory hashing)
+    ORDER=$(grep 'Insert instance layer' "$LOG/ct-pacing.out" | sed 's/.*layer "VK_LAYER_//;s/".*//' | tac | tr '\n' ' ')
+    RES+="INFO  container layer order (app first): ${ORDER:-unknown}\n"
+    HORDER=$($VK VK_LOADER_DEBUG=layer vulkaninfo --summary 2>&1 | grep 'Insert instance layer' | sed 's/.*layer "VK_LAYER_//;s/".*//' | tac | tr '\n' ' ')
+    RES+="INFO  mali-vk layer order (app first):   ${HORDER:-unknown}\n"
+else
+    RES+="SKIP  container-* (no Steam Linux Runtime 4 arm64 or bubblepatch bwrap)\n"
+fi
 # ---- DRI3 zero-copy (--with-dri3): test Xwayland, glamor on Zink/libmali + dmabuf-export ----
 if [ $DRI3 = 1 ]; then
     before=$(ls /tmp/.X11-unix)
