@@ -12,27 +12,14 @@ if [ "$#" -eq 0 ]; then
     exit 2
 fi
 
-# Per-game overrides without touching Steam's launch options:
-# ~/.config/mali-native/game-<AppID>.env (shell assignments, e.g. MALI_COMPAT_MAX_INFLIGHT=0),
-# or MALI_GAME_ENV_FILE=<file>. Values set there win over the launch options.
-GAME_ENV="${MALI_GAME_ENV_FILE:-$HOME/.config/mali-native/game-${SteamGameId:-none}.env}"
-if [ -r "$GAME_ENV" ]; then
-    set -a; . "$GAME_ENV"; set +a
-fi
+# Per-game overrides file, Steam layers removed, native Mali ICD (shared by the 3 wrappers).
+WRAPPER_LIB="${MALI_WRAPPER_LIB:-/usr/local/lib/mali-native/mali-wrapper-common.sh}"
+[ -r "$WRAPPER_LIB" ] || { echo "mali-vkd3d: $WRAPPER_LIB missing (tools/install.sh steam)" >&2; exit 1; }
+. "$WRAPPER_LIB"
 
 # Keep VTEST_SOCKET_NAME: winex11/explorer still uses virpipe GL from test_steam_mali.sh.
-unset VN_DEBUG
 unset PROTON_USE_WINED3D
 unset PROTON_NO_D3D12
-# Strip Steam/Proton ARM64 Valve layers and Fossilize (interfere with libmali + vulkan-wsi-layer).
-unset VK_INSTANCE_LAYERS
-# Proton Experimental ARM64 (2026-11-27) enables FEX's on-disk code cache by default
-# (FEX_DISKCACHE=1 via setdefault). It gets corrupted when the game is killed
-# (GPU fault, watchdog, Steam "Stop") and the next launch then deadlocks in the
-# Wine loader before any window appears. Off unless explicitly set.
-export FEX_DISKCACHE="${FEX_DISKCACHE:-0}"
-unset ENABLE_VK_LAYER_VALVE_steam_fossilize_1
-export DISABLE_VK_LAYER_VALVE_steam_fossilize_1=1
 export WSI_NO_WAYLAND_BYPASS="${WSI_NO_WAYLAND_BYPASS:-1}"
 
 # Do NOT enable MALI_COMPAT_ZINK_SAFE here: it hides VK_KHR_dynamic_rendering,
@@ -64,10 +51,9 @@ export VKD3D_FEATURE_LEVEL="${VKD3D_FEATURE_LEVEL:-12_0}"
 
 # Keep DXVK's dxgi.dll: vkd3d-proton swapchains only work through its
 # IDXGIVkSwapChainFactory (Wine's builtin dxgi -> swapchain fails -> crash).
-# DXVK requires shaderClip/CullDistance to list the Mali adapter: faked by the layer.
-export MALI_COMPAT_FAKE_CLIPCULL=1
-# libmali crashes (NULL+0x50) compiling SPIR-V with BuiltIn ClipDistance: emulate it
-# (varying + fragment discard). Also reports shaderClip/CullDistance.
+# DXVK requires shaderClip/CullDistance to list the Mali adapter, and libmali crashes
+# (NULL+0x50) compiling SPIR-V with BuiltIn ClipDistance: emulated (varying + fragment
+# discard), which also reports shaderClip/CullDistance.
 export MALI_COMPAT_EMULATE_CLIP=1
 # On the first VK_ERROR_DEVICE_LOST: write the fault report, then kill the game after
 # 3 s instead of letting it run on a dead GPU (2026-11-25: RAM filled up, whole
@@ -76,42 +62,9 @@ export MALI_COMPAT_EXIT_ON_DEVICE_LOST="${MALI_COMPAT_EXIT_ON_DEVICE_LOST:-1}"
 # Log native crashes inside vkCreateGraphicsPipelines -> /tmp/mali-compat-crash.log
 export MALI_COMPAT_CRASHLOG="${MALI_COMPAT_CRASHLOG:-1}"
 
-# Native Mali Vulkan ICD + WSI/compat layers.
-export VK_DRIVER_FILES=/usr/local/lib/mali-native/mali_icd.json
-export VK_ICD_FILENAMES=/usr/local/lib/mali-native/mali_icd.json
-export VK_ADD_IMPLICIT_LAYER_PATH=/usr/local/lib/mali-native/layers
-
-# Diagnostics WITHOUT PROTON_LOG (its +seh tracing produced a 2GB log in 30s
-# because the game's DRM raises thousands of exceptions).
-export WINEDEBUG="${WINEDEBUG:-err+all,fixme-all,warn+dxgi}"
 export VKD3D_DEBUG="${VKD3D_DEBUG:-warn}"
 export VKD3D_LOG_FILE="${VKD3D_LOG_FILE:-/tmp/vkd3d-$SteamGameId.log}"
-export DXVK_LOG_PATH="${DXVK_LOG_PATH:-/tmp}"
+# WINEDEBUG, memory profile / heap cap, tail padding, pipeline cache.
+mali_dx_defaults
 
-# Memory defaults chosen from the machine's RAM (large = 16 GB values, medium 8 GB, small 4 GB).
-PROFILE_LIB="${MALI_PROFILE_LIB:-/usr/local/lib/mali-native/mali-mem-profile.sh}"
-[ -r "$PROFILE_LIB" ] && . "$PROFILE_LIB"
-# libmali advertises all system RAM as VRAM and has no memory_budget:
-# games then keep far too many (x4..x8 inflated, BC-emulated) textures resident.
-export MALI_COMPAT_HEAP_SIZE_MB="${MALI_COMPAT_HEAP_SIZE_MB:-${MALI_PROFILE_HEAP_MB:-4096}}"
-# Hidden tail padding per VkDeviceMemory: small GPU over-reads past a buffer end
-# fault on Mali (separately mapped allocations) instead of reading neighbour VRAM.
-export MALI_COMPAT_MEM_PAD_KB="${MALI_COMPAT_MEM_PAD_KB:-256}"
-# Persistent libmali pipeline cache (driver binaries), one file per game:
-# avoids recompiling every pipeline on each launch.
-mkdir -p "$HOME/.cache/mali-compat" 2>/dev/null
-export MALI_COMPAT_PIPELINE_CACHE="${MALI_COMPAT_PIPELINE_CACHE:-$HOME/.cache/mali-compat/pipelines-${SteamGameId:-default}.bin}"
-# MALI_COMPAT_PIPELINE_CACHE=0 in launch options disables it
-[ "$MALI_COMPAT_PIPELINE_CACHE" = "0" ] && unset MALI_COMPAT_PIPELINE_CACHE
-export DXVK_CONFIG="dxgi.maxDeviceMemory = ${MALI_COMPAT_HEAP_SIZE_MB}${DXVK_CONFIG:+; $DXVK_CONFIG}"
-
-LOGFILE="${MALI_VKD3D_LOG:-/tmp/mali-vkd3d-${SteamGameId:-game}.log}"
-# Keep the previous run's logs (a relaunch used to overwrite the crash log).
-for f in "$LOGFILE" "$LOGFILE.mem" "$LOGFILE.wmark"; do [ -f "$f" ] && mv -f "$f" "$f.prev"; done
-
-# Kernel settings + memory watchdog (PSI / MemAvailable): shared with mali-proton.
-GUARD_LIB="${MALI_GUARD_LIB:-/usr/local/lib/mali-native/mali-game-guard.sh}"
-if [ -r "$GUARD_LIB" ]; then . "$GUARD_LIB"; else echo "mali-vkd3d: $GUARD_LIB missing -> no memory watchdog" >> "$LOGFILE.wmark"; fi
-
-# Wine/vkd3d/DXVK stderr -> small per-game log (Steam console otherwise).
-exec "$@" 2>"$LOGFILE"
+mali_run_game mali-vkd3d "${MALI_VKD3D_LOG:-/tmp/mali-vkd3d-${SteamGameId:-game}.log}" "$@"

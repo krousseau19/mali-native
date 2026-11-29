@@ -12,25 +12,13 @@ if [ "$#" -eq 0 ]; then
     exit 2
 fi
 
-# Per-game overrides without touching Steam's launch options:
-# ~/.config/mali-native/game-<AppID>.env (shell assignments, e.g. MALI_COMPAT_MAX_INFLIGHT=0),
-# or MALI_GAME_ENV_FILE=<file>. Values set there win over the launch options.
-GAME_ENV="${MALI_GAME_ENV_FILE:-$HOME/.config/mali-native/game-${SteamGameId:-none}.env}"
-if [ -r "$GAME_ENV" ]; then
-    set -a; . "$GAME_ENV"; set +a
-fi
+# Per-game overrides file, Steam layers removed, native Mali ICD (shared by the 3 wrappers).
+WRAPPER_LIB="${MALI_WRAPPER_LIB:-/usr/local/lib/mali-native/mali-wrapper-common.sh}"
+[ -r "$WRAPPER_LIB" ] || { echo "mali-proton: $WRAPPER_LIB missing (tools/install.sh steam)" >&2; exit 1; }
+. "$WRAPPER_LIB"
 
+# WineD3D's OpenGL goes to Zink here, not to virgl.
 unset VTEST_SOCKET_NAME
-unset VN_DEBUG
-# Strip Steam/Proton ARM64 Valve layers (VK_LAYER_VALVE_rpo, VK_LAYER_VALVE_fdm_injection)
-# and Fossilize which interfere with libmali r51p0 + vulkan-wsi-layer + Zink.
-unset VK_INSTANCE_LAYERS
-# Proton Experimental ARM64 (2026-11-27) enables FEX's on-disk code cache by default
-# (FEX_DISKCACHE=1 via setdefault). It gets corrupted when the game is killed
-# (GPU fault, watchdog, Steam "Stop") and the next launch then deadlocks in the
-# Wine loader before any window appears. Off unless explicitly set.
-export FEX_DISKCACHE="${FEX_DISKCACHE:-0}"
-unset ENABLE_VK_LAYER_VALVE_steam_fossilize_1
 
 export GALLIUM_DRIVER=zink
 export MESA_LOADER_DRIVER_OVERRIDE=zink
@@ -38,7 +26,6 @@ export LIBGL_ALWAYS_SOFTWARE=1
 export LIBGL_KOPPER_DISABLE=1
 export MALI_ZINK_KOPPER_WAYLAND=1
 export WSI_NO_WAYLAND_BYPASS=1
-export DISABLE_VK_LAYER_VALVE_steam_fossilize_1=1
 export MESA_GL_VERSION_OVERRIDE=4.5
 export MESA_GLSL_VERSION_OVERRIDE=450
 # Hide unstable libmali r51p0 extensions (host_image_copy, vertex_input_dynamic_state,
@@ -59,10 +46,6 @@ export ZINK_HANG_ABORT="${ZINK_HANG_ABORT:-1}"
 # Unity/DX11 startup bursts like Megabonk).
 export ZINK_DEBUG="${ZINK_DEBUG:-quiet,noreorder,nobgc,nopc,norp,nogeneral,noshobj,flushsync}"
 export PROTON_USE_WINED3D=1
-
-export VK_DRIVER_FILES=/usr/local/lib/mali-native/mali_icd.json
-export VK_ICD_FILENAMES=/usr/local/lib/mali-native/mali_icd.json
-export VK_ADD_IMPLICIT_LAYER_PATH=/usr/local/lib/mali-native/layers
 
 # Memory watchdog shared with mali-vkd3d (PSI: kill the game if the system chokes).
 # Kernel settings untouched and no MemAvailable threshold: DX9-11 games behave as before.

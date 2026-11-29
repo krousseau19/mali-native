@@ -9,6 +9,7 @@ if it is missing). `tools/install.sh steam` then installs:
 | `mali-vkd3d` | `/usr/local/bin/` | DX12 wrapper (vkd3d-proton) |
 | `mali-dxvk` | `/usr/local/bin/` | DX9-11 wrapper (DXVK) |
 | `mali-proton` | `/usr/local/bin/` | DX9-11 / OpenGL wrapper through WineD3D + Zink |
+| `mali-wrapper-common.sh` | `/usr/local/lib/mali-native/` | part shared by the three wrappers (per-game `.env` file, Steam layers removed, Mali ICD, DXVK/vkd3d memory and log defaults), sourced by them |
 | `mali-game-guard.sh` | `/usr/local/lib/mali-native/` | memory watchdog + kernel settings, sourced by the wrappers |
 | `mali-mem-profile.sh` | `/usr/local/lib/mali-native/` | memory defaults chosen from the machine's RAM (4/8/16 GB) |
 | `mali-pad-access.sh` | `/usr/local/lib/mali-native/` | controller access for Steam Input, started by `test_steam_mali.sh` |
@@ -69,8 +70,8 @@ values win over the launch options (`MALI_GAME_ENV_FILE=<file>` picks another fi
 - Keeps DXVK's `dxgi.dll`: vkd3d-proton creates swapchains only through DXVK's
   `IDXGIVkSwapChainFactory`.
 - `VKD3D_FEATURE_LEVEL=12_0` (vkd3d-proton caps Mali at 11_0).
-- Enables in the compat layer: `FAKE_TEXEL_ALIGN`, `FAKE_ROBUSTNESS2`, `FAKE_CLIPCULL`,
-  `EMULATE_CLIP`, `EMULATE_BC` + `BC_TRANSCODE`, `CLAMP_NOATT`, `INIT_DESCRIPTORS`,
+- Enables in the compat layer: `FAKE_TEXEL_ALIGN`, `FAKE_ROBUSTNESS2`,
+  `EMULATE_CLIP` (also reports clip/cull distances), `EMULATE_BC` + `BC_TRANSCODE`, `CLAMP_NOATT`, `INIT_DESCRIPTORS`,
   `FAULT_REPORT`, `EXIT_ON_DEVICE_LOST`, `CRASHLOG`, `HEAP_SIZE_MB` from the memory profile
   (+ DXVK `dxgi.maxDeviceMemory`), `MEM_PAD_KB=256`, `MAX_INFLIGHT=3`, pipeline cache
   `~/.cache/mali-compat/pipelines-<AppID>.bin` (`MALI_COMPAT_PIPELINE_CACHE=0` disables).

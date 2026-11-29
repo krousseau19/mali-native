@@ -125,7 +125,7 @@ if [ $DRI3 = 1 ]; then
 fi
 # ---- memory watchdog (fake game + fake PSI file; repository wrappers/library) ----
 printf 'some avg10=90.00 avg60=50 avg300=10 total=1\nfull avg10=80.00 avg60=40 avg300=5 total=1\n' > "$W/psi-high"
-GUARD="env MALI_GUARD_LIB=$REPO/steam/mali-game-guard.sh MALI_PROFILE_LIB=$REPO/steam/mali-mem-profile.sh"
+GUARD="env MALI_GUARD_LIB=$REPO/steam/mali-game-guard.sh MALI_PROFILE_LIB=$REPO/steam/mali-mem-profile.sh MALI_WRAPPER_LIB=$REPO/steam/mali-wrapper-common.sh"
 [ $INSTALLED = 1 ] && GUARD="env"
 WRAP() { [ $INSTALLED = 1 ] && echo "/usr/local/bin/$1" || echo "$REPO/steam/$1"; }
 check guard-vkd3d-psi-kill 'WATCHDOG: memory pressure PSI' sh -c "SteamGameId=t1 MALI_VKD3D_LOG=$W/g1.log MALI_VKD3D_PSI_FILE=$W/psi-high $GUARD sh $(WRAP mali-vkd3d) sh -c 'sleep 15 & wait'; sleep 2; cat $W/g1.log.wmark"

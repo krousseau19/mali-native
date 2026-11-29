@@ -29,6 +29,7 @@ chk gl/mali-gl                                  /usr/local/bin/mali-gl
 chk steam/mali-proton                           /usr/local/bin/mali-proton
 chk steam/mali-vkd3d                            /usr/local/bin/mali-vkd3d
 chk steam/mali-dxvk                             /usr/local/bin/mali-dxvk
+chk steam/mali-wrapper-common.sh                $I/mali-wrapper-common.sh
 chk steam/mali-game-guard.sh                    $I/mali-game-guard.sh
 chk steam/mali-mem-profile.sh                   $I/mali-mem-profile.sh
 chk steam/mali-pad-access.sh                    $I/mali-pad-access.sh
