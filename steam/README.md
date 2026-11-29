@@ -145,8 +145,8 @@ them, the next run restores them. Tested by `tools/run-tests.sh` (`guard-*`).
 ## Logs
 | File | Content |
 |---|---|
-| `/tmp/mali-vkd3d-<AppID>.log` | game stderr (`mali-vkd3d` only): Wine, DXVK, `mali-compat:` lines (BC STALL, warnings, EXIT_ON_DEVICE_LOST) |
-| `<log>.wmark` (also `/tmp/mali-proton-<AppID>.log.wmark`) | kernel settings changes, `WATCHDOG` kill reason |
+| `/tmp/mali-vkd3d-<AppID>.log`, `/tmp/mali-dxvk-<AppID>.log` | game stderr: Wine, DXVK, `mali-compat:` lines (BC STALL, warnings, EXIT_ON_DEVICE_LOST). `mali-proton` does not redirect stderr (Steam console) |
+| `<log>.wmark` (also `/tmp/mali-proton-<AppID>.log.wmark`) | memory profile, kernel settings changes, `WATCHDOG` kill reason |
 | `<log>.mem` | MemAvailable, free, swap, PSI every 5 s |
 | `/tmp/vkd3d-<AppID>.log` | vkd3d-proton |
 | `/tmp/mali-compat-fault.log`, `/tmp/mali-compat-crash.log` | GPU fault report, shader compiler crash |
@@ -160,7 +160,7 @@ them, the next run restores them. Tested by `tools/run-tests.sh` (`guard-*`).
   (RssAnon) vs GPU (`/dev/mali0` mappings) memory, top mappings in `<out>-maps.txt`.
 
 ## Notes per game type
-- Monster Hunter Rise (DX12): playable with `mali-vkd3d`; occasional GPU faults (see main
+- Monster Hunter Rise (DX12): playable with `mali-vkd3d`; GPU faults in some scenes (see main
   README, known issues). MH Rise writes its own shader cache on a clean exit: quit from the game menu.
 - Skyrim SE (DX11): ~45 FPS with `mali-dxvk`; stutters while streaming terrain = BC transcode
   (`BC STALL` lines).

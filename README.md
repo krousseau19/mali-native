@@ -33,9 +33,13 @@ Check with `tools/run-tests.sh` first.
 
 ```
 Vulkan app ──────────────┐
-                         ├─> Vulkan loader ─> WSI layer ─> compat layer ─> dmabuf-export layer ─> libmali copy ─> /dev/mali0
-OpenGL app ─> Mesa Zink ─┘                    (wsi/)       (compat-layer/)  (opt-in)              (vk/)
+                         ├─> Vulkan loader ─> compat layer ─> dmabuf-export layer ─> WSI layer ─> libmali copy ─> /dev/mali0
+OpenGL app ─> Mesa Zink ─┘                    (compat-layer/)  (opt-in)              (wsi/)       (vk/)
 ```
+Order as built by the Vulkan loader (`VK_LOADER_DEBUG=layer`): the compat layer sees the
+app's calls first (including `vkCreateSwapchainKHR`); the WSI layer's own submits and
+allocations go straight to libmali. Arch's `VK_LAYER_MESA_device_select` (system-wide
+implicit layer) also sits just above libmali.
 - WSI layer: Wayland/X11 surfaces and swapchains (libmali only has headless surfaces).
 - compat layer: features that Zink, DXVK and vkd3d-proton require but libmali lacks, BC
   texture emulation, workarounds for driver crashes, safety (exit on GPU fault).
@@ -157,9 +161,11 @@ launch options (Steam > game > Properties > Launch options):
 Mouse capture in games needs `sommelier-gaming` (installed by `tools/install.sh steam`) and
 the ChromeOS flag `chrome://flags/#exo-pointer-lock` enabled (then reboot).
 
-The wrappers write logs to `/tmp`: `mali-vkd3d-<AppID>.log` (game stderr, layer messages),
-`.log.wmark` (watchdog / kernel settings), `.log.mem` (memory every 5 s), `vkd3d-<AppID>.log`,
-`mali-compat-fault.log` (GPU fault report). Details and all options: `steam/README.md`.
+The wrappers write logs to `/tmp`: `mali-vkd3d-<AppID>.log` / `mali-dxvk-<AppID>.log` (game
+stderr, layer messages), `.log.wmark` (watchdog / kernel settings), `.log.mem` (memory every 5 s),
+`vkd3d-<AppID>.log`, `mali-compat-fault.log` (GPU fault report). `mali-proton` only writes
+`mali-proton-<AppID>.log.wmark` / `.log.mem` (game stderr stays in Steam's console).
+Details and all options: `steam/README.md`.
 
 ### Blender
 `mali-blender [file.blend]`: Blender on the Mali GPU (Vulkan). EEVEE and the UI use the GPU;
@@ -187,18 +193,22 @@ Set them before the command or in the Steam launch options (`VAR=value mali-vkd3
 | `MALI_STEAM_DRI3=1 ~/test_steam_mali.sh` | experimental DRI3 zero-copy for X11 games (`dmabuf-export/README.md`) |
 | `DXVK_HUD=fps,frametimes` | DXVK overlay (with `mali-dxvk`) |
 | `MALI_COMPAT_BC_TRANSCODE=1` | with `mali-dxvk`: BC textures transcoded to ETC2 (4x less memory, slower loading; for texture-heavy games) |
-| `MALI_COMPAT_STALL_MS=15` | log frame-time spikes and where the time went |
+| `MALI_COMPAT_STALL_MS=15` | log submits / GPU waits blocked >= 15 ms and where the time went (see `compat-layer/README.md`) |
 | `MALI_COMPAT_FAKE_MULTIVIEWPORT=0` | report the real viewport limit (1) instead of 16 (set by `mali-blender`) |
 
 Full lists: `compat-layer/README.md` (layer), `wsi/README.md` (WSI), `steam/README.md` (wrappers).
 
 ## Known issues
 
-- **Random GPU faults** in some DX12 games (e.g. Monster Hunter Rise: `TRANSLATION_FAULT`
-  reported by the ADC, `CS_BUS_FAULT` in the kernel log). Root cause unknown (libmali/kbase).
-  The game is killed cleanly 3 s later instead of filling the RAM.
-- **Texture streaming stutters** (DX9-12 games): BC textures are transcoded on the CPU inside
-  `vkQueueSubmit`. Lines `mali-compat: BC STALL ...` in the game log list blocks > 30 ms.
+- **GPU faults** in some DX12 games (e.g. Monster Hunter Rise: `TRANSLATION_FAULT` reported
+  by the ADC, `CS_BUS_FAULT` in the kernel log). In MH Rise the fault depends on the scene
+  being loaded (one save location crashes on "Continue"); none of the compat-layer
+  workarounds tried changed it. Root cause unknown. The game is killed cleanly 3 s later
+  instead of filling the RAM.
+- **Texture streaming stutters** (DX9-12 games): BC textures are decoded/transcoded on the CPU
+  inside `vkQueueSubmit`. Lines `mali-compat: BC STALL ...` in the game log list blocks > 30 ms.
+  Transcoded textures are cached on disk, so a texture already seen (same area, next launch)
+  no longer stalls (`mali-dxvk` decompresses by default and does not use the cache).
 - **DRI3 zero-copy** (`MALI_STEAM_DRI3=1`) shows frame rollbacks in some games; off by default.
 - **Blender**: OpenGL via Zink (`mali-blender --opengl`) fails with `EGL_BAD_MATCH`; Vulkan works.
 - libmali reports all system RAM as VRAM and has no memory budget: keep texture quality
@@ -227,6 +237,7 @@ sudo rm -rf /usr/local/lib/mali-native
 sudo rm -f /usr/local/bin/mali-vk /usr/local/bin/mali-gl /usr/local/bin/mali-proton \
            /usr/local/bin/mali-vkd3d /usr/local/bin/mali-dxvk /usr/local/bin/sommelier-gaming
 rm -f ~/test_steam_mali.sh; rm -rf ~/.cache/mali-compat
+rm -rf ~/.config/mali-native     # per-game overrides (game-<AppID>.env), if you made any
 # optional parts
 rm -rf ~/.lmstudio/extensions/backends/llama.cpp-linux-arm64-vulkan-mali-* \
        ~/Applications/lmstudio-shims ~/Applications/lmstudio-mali.sh ~/Applications/lmstudio-venus.sh

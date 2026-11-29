@@ -6,7 +6,7 @@
         "library_path": "./libVkLayer_mali_compat.so",
         "api_version": "1.4.335",
         "implementation_version": "1",
-        "description": "Mali compatibility layer (nullDescriptor/robustness2, DRM props, wireframe/alpha shims for Zink)",
+        "description": "Mali compatibility layer: features required by Zink/DXVK/vkd3d-proton, BC texture emulation, driver crash workarounds",
         "functions": {
             "vkNegotiateLoaderLayerInterfaceVersion": "vkNegotiateLoaderLayerInterfaceVersion"
         },

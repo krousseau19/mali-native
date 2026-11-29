@@ -39,6 +39,9 @@ patches in this directory. It implements `VK_KHR_wayland_surface`, `VK_KHR_xcb_s
    on a private special-event queue (the original code consumed the app's X events), images
    returned to the app only after their CompleteNotify, 2 presents queued in FIFO, real X
    error logged for `DRI3PixmapFromBuffers`.
+5. **`chromeos-maint1-present-mode-init.patch`** — `VK_EXT_swapchain_maintenance1`: present
+   modes given at swapchain creation were compared with an uninitialised value ("present
+   modes incompatible", `VK_ERROR_INITIALIZATION_FAILED` with Blender's Vulkan backend).
 
 ## Environment variables
 | Variable | Effect |

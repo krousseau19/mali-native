@@ -2,7 +2,7 @@
 # Builds libVkLayer_window_system_integration.so into wsi/build/ (does not install).
 # Source: Sky1-Linux/vulkan-wsi-layer @ ce919e2 + the patches in this directory, in order:
 #   chromeos-exo-wl-compositor-v3.patch, chromeos-exo-mailbox.patch, chromeos-shm-cached.patch,
-#   chromeos-dri3-vsync.patch
+#   chromeos-dri3-vsync.patch, chromeos-maint1-present-mode-init.patch
 # Vulkan-Headers v1.4.304 (cloned to ~/src if missing, or VULKAN_HEADERS=...).
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
