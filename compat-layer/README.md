@@ -69,7 +69,8 @@ Mali has no BCn (`textureCompressionBC = false`), which DXVK and DX12 games requ
   only textures whose BC source is >= `MALI_COMPAT_BC_CACHE_MIN_KB` (256). Entries are written
   by one low-priority background thread (never waited for), keyed by a 128-bit hash of the
   source + layout, checked by a data hash on read (a bad file is a miss).
-  `MALI_COMPAT_BC_CACHE=0` disables it. Game log: `mali-compat: BC CACHE ... hits, ... misses`
+  `MALI_COMPAT_BC_CACHE_DIR=<dir>` gives one game its own folder and budget (e.g. in
+  `~/.config/mali-native/game-<AppID>.env`). `MALI_COMPAT_BC_CACHE=0` disables it. Game log: `mali-compat: BC CACHE ... hits, ... misses`
   (once a minute while loading). Delete the folder after changing the transcoder.
 - On CPUs with cores of different sizes (`/sys/.../cpu_capacity`), the helper threads avoid
   the most powerful core(s), left to the game's own threads; this process only, nothing

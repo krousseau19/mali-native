@@ -17,6 +17,8 @@
  *   every read; a bad file is a miss and is deleted.
  * - Synchronisation, submit order and GPU work are untouched: a hit only replaces the
  *   CPU transcode with a file copy into the same staging memory.
+ * MALI_COMPAT_BC_CACHE_DIR=<absolute dir>: own folder (and own budget) for one game, so the
+ * shared folder's trimming by other games never evicts it.
  * MALI_COMPAT_BC_CACHE=0 disables it.
  */
 #define XXH_INLINE_ALL
@@ -74,7 +76,10 @@ static int bcc_enabled(void)
         const char *e = getenv("MALI_COMPAT_BC_CACHE");
         int on = !(e && e[0] == '0');
         const char *xdg = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
-        if (xdg && xdg[0] == '/')
+        const char *dir = getenv("MALI_COMPAT_BC_CACHE_DIR");
+        if (dir && dir[0] == '/')
+            snprintf(g_bcc_dir, sizeof g_bcc_dir, "%s", dir);
+        else if (xdg && xdg[0] == '/')
             snprintf(g_bcc_dir, sizeof g_bcc_dir, "%s/mali-compat/etc2", xdg);
         else if (home && home[0] == '/')
             snprintf(g_bcc_dir, sizeof g_bcc_dir, "%s/.cache/mali-compat/etc2", home);
