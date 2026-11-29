@@ -105,7 +105,6 @@ Mali has no BCn (`textureCompressionBC = false`), which DXVK and DX12 games requ
 | `MALI_COMPAT_STALL_MS=N` | logs every `vkQueueSubmit` / GPU wait blocked >= N ms, split into BC work / in-flight throttle / libmali (`stall.inc.c`). `FRAME gap` lines: long intervals between presents. Works in both layer orders: when the WSI layer is above this one (Steam games) its presents arrive as command-buffer-less submits; when it is below (`mali-vk`), `vkQueuePresentKHR` is intercepted (only while this variable is set) |
 | `MALI_COMPAT_TRACE=1` | on DEVICE_LOST, writes the pipelines of the last submits to `/tmp/mali-compat-trace.log` and their SPIR-V to `/tmp/mali-trace-spv/<hash>.spv` (`trace.inc.c`) |
 | `MALI_COMPAT_SKIP_PIPE=<hash>[,...]` | drops draws/dispatches while a pipeline with that stage hash (from the trace) is bound: bisecting a faulting shader. `MALI_COMPAT_SKIP_ARM_FILE=<path>`: skip only while that file exists (checked every 0.5 s) |
-| `MALI_COMPAT_DEFER_DESTROY=1` | experimental, off (`mali-vkd3d` sets 0): destroys/frees objects only once the GPU is past every submit made before the call (`defer.inc.c`). Did not fix the MH Rise fault and coincided with loading freezes. `=2`: only the HANG reports (stuck submits / `vkWaitSemaphores` > 5 s) |
 | `MALI_FORCE_FIFO=1` | force FIFO present mode (only when this layer is above the WSI layer: `mali-vk`, not Steam games) |
 | `MALI_FORCE_PREMULT=1` | opaque swapchains created as pre-multiplied alpha (same restriction) |
 | `MALI_COMPAT_NO_PUSH_DESC=1`, `MALI_COMPAT_NO_AFBC=1` | hide `VK_KHR_push_descriptor` / image compression control |
@@ -119,8 +118,8 @@ tools/run-tests.sh           # uses build/ if present
 with static libstdc++. Files: `mali_compat_layer.c` (main; includes the others),
 `bc_emu.inc.c` (BC emulation, memory accounting / heap cap / tail padding, attachment-less
 pass clamp, draw diagnostics, fault report), `bc_cache.inc.c` (disk cache of transcoded
-textures, xxHash in `xxhash/`), `clip_emu.inc.c` (ClipDistance rewrite), `defer.inc.c`
-(deferred destroy, HANG reports), `stall.inc.c` (stall diagnostics), `trace.inc.c`
+textures, xxHash in `xxhash/`), `clip_emu.inc.c` (ClipDistance rewrite),
+`stall.inc.c` (stall diagnostics), `trace.inc.c`
 (pipeline trace / skip), `etc_wrap.cpp` (etcpak wrapper, etcpak expects BGRA).
 
 `tests/` (built and run by `tools/run-tests.sh` unless noted):

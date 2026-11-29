@@ -410,7 +410,6 @@ typedef struct {
     pthread_mutex_t pcache_lock;
     uint64_t pcache_new;
     double pcache_last_save;
-    struct DeferState *defer;   /* MALI_COMPAT_DEFER_DESTROY (defer.inc.c) */
     PFN_vkCmdBindPipeline next_CmdBindPipeline;       /* MALI_COMPAT_TRACE (trace.inc.c) */
     PFN_vkCmdDispatch next_CmdDispatch;
     PFN_vkCmdDispatchIndirect next_CmdDispatchIndirect;
@@ -462,7 +461,6 @@ static int emu_bc_enabled(void);
 static void trace_cb_begin(VkCommandBuffer cb);
 static void trace_cb_free(VkCommandBuffer cb);
 static void trace_note_pipeline(VkPipeline pipe, int bp, uint32_t nst, const VkPipelineShaderStageCreateInfo *st);
-#include "defer.inc.c"
 #include "stall.inc.c"
 #include "bc_emu.inc.c"
 static void crashlog_install(void);
@@ -1870,7 +1868,6 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateDevice(
             slot->fault_enabled = want_fault && slot->next_GetDeviceFaultInfoEXT;
             crashlog_install();
             bc_emu_init_device(slot, next_gdpa, *pDevice, physicalDevice, ie);
-            defer_init_device(slot, next_gdpa, *pDevice);
             break;
         }
     }
@@ -1905,7 +1902,6 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkDestroyDevice(
     pthread_mutex_unlock(&g_lock);
 
     if (found) {
-        defer_destroy_device(&copy);
         destroy_dummy_resources(&copy);
         if (copy.pcache) {
             if (copy.pcache_new)
@@ -3433,7 +3429,6 @@ static void device_lost_hit(DeviceEntry *de, const char *where)
         return;
     fault_report(de);
     trace_dump();
-    defer_on_device_lost(de);
     fprintf(stderr, "mali-compat: VK_ERROR_DEVICE_LOST in %s\n", where);
     fflush(stderr);
     fsync(2);
@@ -3473,7 +3468,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkWaitSemaphores(VkDevice device, c
     if (!de || !de->next_WaitSemaphores)
         return VK_ERROR_INITIALIZATION_FAILED;
     double st0 = stall_threshold() > 0 ? st_now_ms() : 0;
-    VkResult r = defer_wait_semaphores(de, device, wi, timeout, de->next_WaitSemaphores);
+    VkResult r = de->next_WaitSemaphores(device, wi, timeout);
     if (st0) st_wait_done("semaphores", st0);
     if (r == VK_ERROR_DEVICE_LOST)
         device_lost_hit(de, "vkWaitSemaphores");
@@ -3556,7 +3551,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkQueueSubmit(
     double st_thr = st0 ? st_now_ms() : 0;
 
     void *snap = has_cbs ? draws_snapshot1(submitCount, pSubmits) : NULL;
-    VkResult res = defer_submit1(de, queue, submitCount, pSubmits, fence, de->next_QueueSubmit);
+    VkResult res = de->next_QueueSubmit(queue, submitCount, pSubmits, fence);
     if (st0) st_submit_done(has_cbs, st0, st_bc, st_thr);
 
     if (res == VK_SUCCESS && has_cbs) {
@@ -3597,7 +3592,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkQueueSubmit2(
     double st_thr = st0 ? st_now_ms() : 0;
 
     void *snap = has_cbs ? draws_snapshot2(submitCount, pSubmits) : NULL;
-    VkResult res = defer_submit2(de, queue, submitCount, pSubmits, fence, de->next_QueueSubmit2);
+    VkResult res = de->next_QueueSubmit2(queue, submitCount, pSubmits, fence);
     if (st0) st_submit_done(has_cbs, st0, st_bc, st_thr);
 
     if (res == VK_SUCCESS && has_cbs) {
@@ -3718,11 +3713,6 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL compat_GetDeviceProcAddr(
         PFN_vkVoidFunction trf = trace_device_proc(de, pName);
         if (trf)
             return trf;
-    }
-    {
-        PFN_vkVoidFunction dff = defer_device_proc(de, pName);
-        if (dff)
-            return dff;
     }
     {
         PFN_vkVoidFunction bcf = bc_emu_device_proc(de, pName);

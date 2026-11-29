@@ -59,16 +59,6 @@ export MALI_COMPAT_FAULT_REPORT="${MALI_COMPAT_FAULT_REPORT:-1}"
 # storage-buffer descriptor reads GPU VA 0+offset on Mali (TRANSLATION_FAULT),
 # whereas AMD/NVIDIA zero descriptors act as null. Seen in MH Rise.
 export MALI_COMPAT_INIT_DESCRIPTORS="${MALI_COMPAT_INIT_DESCRIPTORS:-1}"
-# Mali CSF: the kernel does not know what in-flight GPU work references, so
-# vkFreeMemory / vkDestroyDescriptorPool unmap at once and the memory is reused
-# by the next allocation while the GPU still reads it (Windows/desktop kernels
-# keep it alive until the job ends; D3D12 games rely on that). Destroy objects
-# only once the GPU is past every submit made before the destroy call.
-# 2026-11-28: OFF by default. It caught ~11k objects destroyed while in use,
-# but did NOT fix the deterministic MH Rise quest-load crash (~2 GiB), and runs
-# with it froze during loading several times (unproven cause). 1 = enable,
-# 2 = only the HANG diagnostics.
-export MALI_COMPAT_DEFER_DESTROY="${MALI_COMPAT_DEFER_DESTROY:-0}"
 # Mali native max = FL 11_0 (no vertexPipelineStoresAndAtomics, no sparse). Override.
 export VKD3D_FEATURE_LEVEL="${VKD3D_FEATURE_LEVEL:-12_0}"
 

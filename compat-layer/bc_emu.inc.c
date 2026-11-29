@@ -745,7 +745,7 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkDestroyImage(
         free(e);
     }
     if (de && de->next_DestroyImage)
-        defer_or_destroy_image(de, device, img, alloc);
+        de->next_DestroyImage(device, img, alloc);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateImageView(
@@ -876,7 +876,7 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkFreeMemory(
         free(mi);
     }
     if (de && de->next_FreeMemory)
-        defer_or_free_memory(de, device, mem, alloc);
+        de->next_FreeMemory(device, mem, alloc);
 }
 
 static void mem_set_mapping(VkDeviceMemory mem, void *ptr, VkDeviceSize offset)
@@ -982,7 +982,7 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkDestroyBuffer(
         free(bi);
     }
     if (de && de->next_DestroyBuffer)
-        defer_or_destroy_buffer(de, device, buf, alloc);
+        de->next_DestroyBuffer(device, buf, alloc);
 }
 
 /* ---- device: command buffer lifetime ---- */
