@@ -1417,6 +1417,55 @@ static int rb2_requested_access2(const void *chain_a, const void *chain_b)
     return 0;
 }
 
+static int driver_supports_device_fault(
+    PFN_vkGetInstanceProcAddr next_gipa,
+    VkInstance inst,
+    VkPhysicalDevice physicalDevice)
+{
+    PFN_vkEnumerateDeviceExtensionProperties next_enum =
+        (PFN_vkEnumerateDeviceExtensionProperties)next_gipa(inst, "vkEnumerateDeviceExtensionProperties");
+    if (!next_enum)
+        return 0;
+
+    uint32_t cnt = 0;
+    VkResult er = next_enum(physicalDevice, NULL, &cnt, NULL);
+    if ((er != VK_SUCCESS && er != VK_INCOMPLETE) || cnt == 0)
+        return 0;
+    VkExtensionProperties *exts = (VkExtensionProperties *)malloc(cnt * sizeof(*exts));
+    if (!exts)
+        return 0;
+    int has_ext = 0;
+    er = next_enum(physicalDevice, NULL, &cnt, exts);
+    if (er == VK_SUCCESS || er == VK_INCOMPLETE) {
+        for (uint32_t i = 0; i < cnt; i++) {
+            if (strcmp(exts[i].extensionName, "VK_EXT_device_fault") == 0) {
+                has_ext = 1;
+                break;
+            }
+        }
+    }
+    free(exts);
+    if (!has_ext)
+        return 0;
+
+    PFN_vkGetPhysicalDeviceFeatures2 next_feat2 =
+        (PFN_vkGetPhysicalDeviceFeatures2)next_gipa(inst, "vkGetPhysicalDeviceFeatures2");
+    if (!next_feat2)
+        next_feat2 = (PFN_vkGetPhysicalDeviceFeatures2)next_gipa(inst, "vkGetPhysicalDeviceFeatures2KHR");
+    if (!next_feat2)
+        return 0;
+
+    VkPhysicalDeviceFaultFeaturesEXT ff = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT
+    };
+    VkPhysicalDeviceFeatures2 f2 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+        .pNext = &ff
+    };
+    next_feat2(physicalDevice, &f2);
+    return ff.deviceFault == VK_TRUE;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateDevice(
     VkPhysicalDevice physicalDevice,
     const VkDeviceCreateInfo *pCreateInfo,
@@ -1483,15 +1532,20 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateDevice(
     /* MALI_COMPAT_FAULT_REPORT=1: enable VK_EXT_device_fault to dump libmali's fault report on DEVICE_LOST */
     VkPhysicalDeviceFaultFeaturesEXT fault_feat = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
     int want_fault = 0;
-    {
-        if (env_flag("MALI_COMPAT_FAULT_REPORT", 0)) {
-            want_fault = 1;
-            int have = 0;
-            for (uint32_t i = 0; i < mod_ci.enabledExtensionCount; i++)
-                if (strcmp(mod_ci.ppEnabledExtensionNames[i], "VK_EXT_device_fault") == 0) have = 1;
-            for (const VkBaseInStructure *c = (const VkBaseInStructure *)pCreateInfo->pNext; c; c = c->pNext)
-                if (c->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT) want_fault = 0;   /* app manages it */
-            if (want_fault) {
+    if (env_flag("MALI_COMPAT_FAULT_REPORT", 0)) {
+        int app_manages = 0;
+        for (const VkBaseInStructure *c = (const VkBaseInStructure *)pCreateInfo->pNext; c; c = c->pNext) {
+            if (c->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT) {
+                app_manages = 1;
+                break;
+            }
+        }
+        if (!app_manages) {
+            if (driver_supports_device_fault(next_gipa, inst, physicalDevice)) {
+                want_fault = 1;
+                int have = 0;
+                for (uint32_t i = 0; i < mod_ci.enabledExtensionCount; i++)
+                    if (strcmp(mod_ci.ppEnabledExtensionNames[i], "VK_EXT_device_fault") == 0) have = 1;
                 if (!filtered_exts) {
                     filtered_exts = (const char **)malloc(sizeof(const char *));
                     mod_ci.enabledExtensionCount = 0;
@@ -1502,6 +1556,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateDevice(
                 fault_feat.deviceFault = VK_TRUE;
                 fault_feat.pNext = (void *)mod_ci.pNext;
                 mod_ci.pNext = &fault_feat;
+            } else {
+                COMPAT_LOG("VK_EXT_device_fault not supported by driver; MALI_COMPAT_FAULT_REPORT disabled\n");
             }
         }
     }
