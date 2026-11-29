@@ -24,8 +24,7 @@ SOFTWARE.
 Third-party components keep their own licenses (see "License" and "Credits"
 in README.md): wsi/ patches apply to vulkan-wsi-layer (MIT),
 compat-layer/bcdec.h (MIT / public domain), compat-layer/etcpak/ (BSD-3-Clause,
-etcpak/LICENSE.txt), compat-layer/xxhash/ (BSD-2-Clause, xxhash/LICENSE.txt),
-lmstudio/libggml-vulkan.so.orig is built from llama.cpp (MIT).
+etcpak/LICENSE.txt), compat-layer/xxhash/ (BSD-2-Clause, xxhash/LICENSE.txt).
 
 This project is an add-on for Chard (https://github.com/shadowed1/Chard,
 GPL-3.0, by shadowed1) and contains no Chard code.
