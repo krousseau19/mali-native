@@ -13,4 +13,3 @@ Builds against Vulkan-Headers v1.4.304 (1.4.33x headers break vkmark's vulkan.hp
 `~/.local/bin` must come first in `PATH`; `/usr/bin/vkmark` is left untouched.
 Uninstall: `rm -rf ~/.local/bin/vkmark ~/.local/lib64/vkmark ~/.local/share/vkmark`.
 
-Results: `../benchmarks/results-2026-11-24.txt`.

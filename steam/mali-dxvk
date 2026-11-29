@@ -28,12 +28,12 @@ export WSI_NO_WAYLAND_BYPASS="${WSI_NO_WAYLAND_BYPASS:-1}"
 export MALI_COMPAT_ZINK_SAFE=0
 # No in-flight submit cap: DXVK limits its own frames in flight (dxgi.maxFrameLatency)
 # and makes 2-3 submits per frame, so a cap of 3 made the CPU wait for the GPU in the
-# middle of each frame (Retrowave 2026-11-28: queued submissions stuck at 3).
+# middle of each frame (frame-time spikes).
 export MALI_COMPAT_MAX_INFLIGHT="${MALI_COMPAT_MAX_INFLIGHT:-0}"
 # D3D11 requires BC1..BC7: emulated by VK_LAYER_mali_compat at submit.
 export MALI_COMPAT_EMULATE_BC=1
-# Default = plain BC decompression (several times faster than the ETC2 transcoder:
-# Retrowave load stalls 100-450 ms -> 35-107 ms) at the cost of ~4x texture memory.
+# Default = plain BC decompression (several times faster than the ETC2 transcoder,
+# shorter loading stalls) at the cost of ~4x texture memory.
 # Texture-heavy games (Skyrim SE): MALI_COMPAT_BC_TRANSCODE=1 in the launch options.
 export MALI_COMPAT_BC_TRANSCODE="${MALI_COMPAT_BC_TRANSCODE:-0}"
 # DXVK requires robustBufferAccess2/robustImageAccess2 (VK_EXT_robustness2; libmali: no):

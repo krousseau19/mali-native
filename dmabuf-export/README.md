@@ -30,15 +30,13 @@ automatically (the WSI layer tries DRI3 before SHM). Risk: a GPU fault in Xwayla
 of Steam's X windows.
 
 The WSI DRI3 presenter changes (vsync, image release on CompleteNotify) are in
-`../wsi/chromeos-dri3-vsync.patch`. vkmark 1920x1200 DRI3: FIFO 60 FPS, MAILBOX ~240 FPS
-(vs 60 with the SHM path).
+`../wsi/chromeos-dri3-vsync.patch`. With DRI3, MAILBOX is no longer limited to 60 FPS as on
+the SHM path.
 
 ## Test
 ```sh
 sh dmabuf-export/build.sh
-dmabuf-export/test-xwayland-zink.sh &          # separate test Xwayland (display :N)
-DISPLAY=:N mali-vk vkmark --winsys xcb -s 1920x1080
-tools/run-tests.sh --with-dri3                 # automatic version
+tools/run-tests.sh --with-dri3     # starts a separate test Xwayland on Zink/libmali (~30 s)
 ```
-`gbm_test.c`: `gbm_bo_create_with_modifiers2(LINEAR)` check. `gbm_bo_create` without modifiers
-still fails (Zink asks for OPAQUE_FD with OPTIMAL tiling); Xwayland always passes modifiers.
+GBM: `gbm_bo_create_with_modifiers2(LINEAR)` works; `gbm_bo_create` without modifiers still
+fails (Zink asks for OPAQUE_FD with OPTIMAL tiling). Xwayland always passes modifiers.

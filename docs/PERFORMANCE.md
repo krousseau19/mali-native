@@ -1,80 +1,35 @@
-# Performance notes
+# Performance defaults
 
-Measured on Mali-G925-Immortalis / libmali r51p0. Each entry: measurement -> change -> result
--> how to revert. Reproduce with `tools/run-bench.sh` (`--repo` for the repository layers).
+Why the stack behaves as it does by default, and how to go back to the previous behaviour.
+`tools/run-bench.sh` measures your own machine (`--repo` for the repository layers):
+CPU<->GPU bandwidth per memory type, the cost of copying one 1080p frame, and the
+`vkQueueSubmit` time of 16 BC3 2048^2 textures.
 
-## Baseline (`benchmarks/membw`)
+## The constraint: CPU reads of GPU memory
+libmali offers no memory type that is both HOST_CACHED and HOST_COHERENT (the device tree
+declares no IO coherency for the GPU). The HOST_COHERENT type that games, DXVK, vkd3d-proton
+and Zink use for upload buffers and swapchains is mapped **uncached**: CPU writes are fast,
+CPU reads are several times slower than from normal RAM. Every default below avoids a CPU
+read of that memory.
 
-| Measurement | Value |
-|---|---|
-| memcpy RAM -> RAM | ~18 GB/s |
-| Type 0 `HOST_VISIBLE\|HOST_COHERENT`: CPU write | 11-20 GB/s |
-| Type 0: **CPU read** | **1.4-2.2 GB/s** (mapped uncached) |
-| Type 1 `HOST_VISIBLE\|HOST_CACHED` (non-coherent): CPU read | 6.7-17 GB/s (+ invalidate) |
-| GPU copies (`vkCmdCopyBuffer`) | ~25 GB/s, any type |
-| `vkQueueSubmit` + fence round trip (warm) | ~60-130 us, peaks ~1-2 ms |
-| Total RAM traffic ceiling (CPU or GPU) | ~44-50 GB/s |
+| Default | Why | Back to the previous behaviour |
+|---|---|---|
+| X11 SHM path (Steam games): swapchain images in HOST_CACHED memory, invalidated before the copy (`wsi/chromeos-shm-cached.patch`) | the CPU copies every presented frame; from cached memory that copy is several times faster | `WSI_SHM_COHERENT=1` |
+| BC emulation: each texture's BC source copied to cached RAM before decoding | decoding in place reads the game's uncached upload heap (BC3 2048^2: tens of ms instead of a few) | `MALI_COMPAT_BC_SRC_COPY=0` |
+| BC emulation: big textures split into bands of 16 block rows spread over the helper threads | one big texture otherwise keeps one thread busy while the others wait | `MALI_COMPAT_BC_BAND_ROWS=0` |
+| BC -> ETC2 transcoding results kept in a disk cache (`compat-layer/bc_cache.inc.c`) | games upload the same textures each time an area loads; a hit is a file copy instead of a transcode inside `vkQueueSubmit` | `MALI_COMPAT_BC_CACHE=0` |
+| BC helper threads avoid the biggest core (big.LITTLE, from `cpu_capacity`) | leaves that core to the game; transcoding time unchanged | `MALI_COMPAT_BC_AFFINITY=0` |
+| `mali-dxvk` decompresses BC textures (`BC_TRANSCODE=0`), `mali-vkd3d` transcodes to ETC2 | decompressing is several times faster to load, transcoding uses ~4x less memory | `MALI_COMPAT_BC_TRANSCODE=0/1` |
+| DRI3 zero-copy for X11 games is off (`MALI_STEAM_DRI3=1` to try it) | works, but some games show frame rollbacks (`../dmabuf-export/README.md`) | — |
 
-No memory type is both CACHED and COHERENT (the device tree declares no IO coherency for the
-GPU). So **any CPU read of "coherent" GPU memory is slow**, and games (DXVK, vkd3d-proton,
-Zink) put their upload buffers and swapchains in that type.
-
-## 1. WSI: SHM images in cached memory (`wsi/chromeos-shm-cached.patch`)
-- Games present through the X11 SHM path; the CPU read each frame from type 0: 5.35 ms per
-  1080p frame.
-- SHM images now in `HOST_CACHED` memory; `present_image()` already invalidated. Earlier
-  "zeros" with cached memory came from a missing invalidate, not a missing barrier
-  (`wsi/tests/cached_readback_test.c`, negative control `CRT_NO_INVALIDATE=1`).
-- 1080p copy 5.35 -> 1.17 ms; vkmark 1080p SHM, 600 frames: CPU time 3.5-5.6 s -> 0.62 s.
-- Revert: `WSI_SHM_COHERENT=1`.
-
-## 2. Compat layer: BC source copied to cached RAM
-- Skyrim (DXVK) stuttered 350-1000 ms. BC -> ETC2 transcoding runs on the CPU **inside
-  vkQueueSubmit** and read BC blocks straight from the game's uncached upload heap:
-  BC3 2048^2 decode 80 ms instead of 3 ms.
-- Each job first copies its source (sequential memcpy) to a per-thread buffer.
-- `tests/perf/bc_upload_perf.cpp` (16 x BC3 2048^2): submit 420 -> 190 ms, identical quality.
-  In game: 225 blocks > 30 ms in 11 min, max 794 ms (heat, CPU shared with the game).
-- Added: `mali-compat: BC STALL ...` log line for submits blocked > 30 ms.
-- Revert: `MALI_COMPAT_BC_SRC_COPY=0`.
-
-## 2b. BC textures split into bands
-- A big texture was a single job on one thread while the others waited
-  (398 ms for 12 jobs / 22 Mtexels).
-- Each texture is split into bands of 16 block rows (64 pixels) spread over all threads.
-- 1 x BC3 4096^2: 185 -> 46 ms; 16 x 2048^2: 185 -> 173 ms; identical output.
-- Revert: `MALI_COMPAT_BC_BAND_ROWS=0`.
-- Still open: moving transcoding out of the blocking path (background or GPU). A first
-  background attempt crashed the machine (unbounded threads and staging): must be bounded.
-  The disk cache (2c) removes it for textures already seen.
-
-## 2c. Disk cache of transcoded textures (`compat-layer/bc_cache.inc.c`)
-- Games upload the same BC textures every time they load an area; each upload was
-  transcoded again inside vkQueueSubmit.
-- Result kept on disk, keyed by a hash of the BC source; budget 1 GiB for all games (LRU),
-  textures >= 256 KiB only, written in the background, data hash checked on read.
-- `bc_upload_perf` (16 x BC3 2048^2): 163 ms -> 16 ms once cached (also on the next launch);
-  first upload 163 -> ~185 ms (hashing the uncached source). GPU output identical
-  (`etc_gpu_test`, run-tests `bc-cache-*`).
-- BC helper threads avoid the biggest core (big.LITTLE, from `cpu_capacity`): transcode
-  time unchanged (164 vs 165 ms), the core stays free for the game.
-- Revert: `MALI_COMPAT_BC_CACHE=0`, `MALI_COMPAT_BC_AFFINITY=0`.
-
-## 3. DRI3 zero-copy for X11 games (opt-in, `MALI_STEAM_DRI3=1`)
-- Xwayland glamor on Zink -> libmali + `dmabuf-export/` layer + DRI3 vsync in the WSI layer.
-- Test Xwayland: vkmark 1080p 60 -> ~1300 FPS before the presenter fix, ~240 FPS after
-  (images returned only on CompleteNotify), FIFO 60 FPS at near-zero CPU.
-- In game (Skyrim): zero-copy works but frame rollbacks remain; not enabled by default.
-  Details: `dmabuf-export/README.md`.
-
-## Rejected
-- **Deeper present queue in the X11 SHM presenter** (2 Presents in flight instead of 1):
-  `wsi/tests/pacing_test` (run-tests `shm-pacing`) shows no difference: 12-18 ms frames give
-  60 FPS either way, 14-21 ms give 56.8 FPS either way. The swapchain's presentation thread
-  already decouples vkQueuePresent from the X11 Present. MAILBOX / IMMEDIATE on that path
-  stay at ~60 (vkmark xcb SHM: 60 / 58 / 56): Xwayland on exo completes at vblank. The 16/33 ms
-  alternation seen in Retrowave is GPU time > 16.7 ms, not presentation.
-- **GPU power settings** (`power_policy=always_on`, `min_freq` 1014 MHz): no effect on warm
-  submit latency (~90-130 us in every case).
-- **Fast ETC2 (ETC1 modes only)**: 3x faster on random blocks, no gain on realistic content
-  (the full encoder already does ~170 Mpix/s/core), worse gradients (48 -> 40 dB).
+## Tried and rejected
+- **Two X11 Presents in flight in the SHM presenter**: no difference (`wsi/tests/pacing_test`,
+  run-tests `shm-pacing`); the swapchain's presentation thread already decouples the app from
+  the X11 Present, and Xwayland on exo completes at vblank.
+- **GPU power settings** (`power_policy=always_on`, higher `min_freq`): no effect on submit
+  latency.
+- **Fast ETC2 encoder (ETC1 modes only)**: faster on random blocks only, no gain on real
+  textures, visibly worse gradients.
+- **Transcoding BC textures in the background** (outside `vkQueueSubmit`): a first unbounded
+  attempt (threads and staging memory) crashed the machine; the disk cache removes the cost
+  for textures already seen.

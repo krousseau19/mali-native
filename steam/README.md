@@ -92,7 +92,7 @@ settings), with these differences:
 - `MAX_INFLIGHT=0`: DXVK limits its own frames in flight and makes 2-3 submits per frame;
   the cap of 3 made the CPU wait for the GPU mid-frame (Retrowave: frame-time spikes).
 - `BC_TRANSCODE=0`: BC textures are decompressed (several times faster than the ETC2
-  transcoder, Retrowave load stalls 100-450 ms -> 35-107 ms) but use ~4x the memory.
+  transcoder: shorter loading stalls) but use ~4x the memory.
   Texture-heavy games (Skyrim SE): `MALI_COMPAT_BC_TRANSCODE=1 mali-dxvk %command%`.
 - None of the vkd3d-proton-only workarounds (`VKD3D_FEATURE_LEVEL`, `FAKE_TEXEL_ALIGN`,
   `INIT_DESCRIPTORS`). Kept: `FAKE_ROBUSTNESS2` (DXVK requires robustBufferAccess2 too:
@@ -153,17 +153,10 @@ them, the next run restores them. Tested by `tools/run-tests.sh` (`guard-*`).
 | `/tmp/mali-compat-fault.log`, `/tmp/mali-compat-crash.log` | GPU fault report, shader compiler crash |
 | kernel | `sudo dmesg` / host `/proc/1/root/var/log/messages` (`mali` lines: CS faults, page faults) |
 
-## Tools
-- `d3d12test/`: minimal D3D12 program (device creation, feature level, BC format support)
-  run through Proton + `mali-vkd3d` without starting a game:
-  `steam/d3d12test/run.sh <AppID of any installed Proton game>` (Steam must be running).
-- `memmon.sh <exe pattern> <out.csv> [seconds]`: per-second system memory + the game's CPU
-  (RssAnon) vs GPU (`/dev/mali0` mappings) memory, top mappings in `<out>-maps.txt`.
-
 ## Notes per game type
 - Monster Hunter Rise (DX12): playable with `mali-vkd3d`; GPU faults in some scenes (see main
   README, known issues). MH Rise writes its own shader cache on a clean exit: quit from the game menu.
-- Skyrim SE (DX11): ~45 FPS with `mali-dxvk`; stutters while streaming terrain = BC transcode
+- Skyrim SE (DX11): playable with `mali-dxvk`; stutters while streaming terrain = BC transcode
   (`BC STALL` lines).
 - Unity / DX11 games via `mali-proton` (Megabonk, The Long Drive...): need the WSI
   `swapchain_mutable_format` fix (included).

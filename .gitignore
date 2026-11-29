@@ -1,4 +1,1 @@
 build/
-__pycache__/
-steam/d3d12test/*.log
-steam/d3d12test/*.log.*

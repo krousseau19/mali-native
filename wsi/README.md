@@ -31,9 +31,9 @@ patches in this directory. It implements `VK_KHR_wayland_surface`, `VK_KHR_xcb_s
    promote the window to a hardware overlay and hold each buffer until vblank, capping
    MAILBOX at 60 FPS. Now at most one commit per exo frame callback (newer frames replace the
    pending one, the replaced image goes straight back to the app; forced commit after 100 ms
-   without a callback), and 6 images in MAILBOX. vkmark: 6004 -> 13017.
+   without a callback), and 6 images in MAILBOX (vkmark about 2x faster).
 3. **`chromeos-shm-cached.patch`** — SHM path images in `HOST_CACHED` memory (+ invalidate)
-   instead of uncached coherent memory: 1080p frame copy 5.35 -> 1.17 ms. Test:
+   instead of uncached coherent memory: the per-frame CPU copy is several times faster. Test:
    `tests/cached_readback_test.c` (fails without the invalidate, `CRT_NO_INVALIDATE=1`).
 4. **`chromeos-dri3-vsync.patch`** — DRI3 presenter: FIFO/vsync through PresentCompleteNotify
    on a private special-event queue (the original code consumed the app's X events), images

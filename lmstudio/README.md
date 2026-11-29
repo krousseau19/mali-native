@@ -31,15 +31,11 @@ adds one, built from the same llama.cpp as the official CPU runtime.
   `LMS_GPUSHIM_VRAM_MB=8192` (reported VRAM), `LMS_GPUSHIM_DISABLE=1`.
 - Launchers `lmstudio-mali.sh` (mali-vk + shim) and `lmstudio-venus.sh` (default Vulkan).
 
-## Performance (Gemma 4 E2B Q4_K_M, llama-bench)
-| | pp256 t/s | tg64 t/s |
-|---|---|---|
-| CPU | 64.7 | 13.1 |
-| Mali, default | 27.4 | 13.3 |
-| Mali, `GGML_VK_DISABLE_COOPMAT=1` (wrapper default) | **94.7** | 13.4 |
-
-libmali's `KHR_cooperative_matrix` path is slow, so the wrapper disables it
-(`LMS_VK_COOPMAT=1` re-enables it).
+## Performance
+libmali's `KHR_cooperative_matrix` path is slow: with it, prompt processing on the GPU is
+slower than on the CPU. The `llama-server` wrapper therefore sets `GGML_VK_DISABLE_COOPMAT=1`
+(about 3x faster prompt processing; `LMS_VK_COOPMAT=1` re-enables it). Token generation is
+memory-bound and about the same on CPU and GPU.
 
 ## Another runtime version
 `libggml-vulkan.so.orig` is llama.cpp b12665 (commit `1094646c1`), the version of runtime

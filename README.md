@@ -64,8 +64,8 @@ Arch's `VK_LAYER_MESA_device_select` (system-wide implicit layer) is also in the
 | `lmstudio/` | LM Studio Vulkan runtime (llama.cpp) + shims | `~/.lmstudio/`, `~/Applications/` |
 | `blender/` | Blender ARM64 build script, Vulkan layer patch, `mali-blender` launcher | `/opt/blender`, `/usr/local/bin/mali-blender` |
 | `vkmark/` | build script for a fixed vkmark (needed by the tests) | `~/.local/` |
-| `tools/` | `install.sh`, `run-tests.sh`, `check-installed.sh`, `run-bench.sh`, `promote.sh` | — |
-| `benchmarks/`, `docs/` | benchmark sources/results, performance notes | — |
+| `tools/` | `install.sh`, `run-tests.sh`, `check-installed.sh`, `run-bench.sh`, `promote.sh`, `lib.sh` (pinned sources) | — |
+| `benchmarks/`, `docs/` | benchmark sources (`tools/run-bench.sh`), why the performance defaults are what they are | — |
 
 Each component directory has its own `README.md` with the technical details.
 
@@ -275,7 +275,5 @@ keeps its own license:
 - `compat-layer/etcpak/`: [etcpak](https://github.com/wolfpld/etcpak) (BSD-3-Clause, `LICENSE.txt`).
 - `compat-layer/xxhash/xxhash.h`: [xxHash](https://github.com/Cyan4973/xxHash) 0.8.x (BSD-2-Clause, `LICENSE.txt`).
 - `lmstudio/libggml-vulkan.so.orig`: built from [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT).
-- `benchmarks/results-2026-11-24.txt` was measured with [nihui/vkpeak](https://github.com/nihui/vkpeak)
-  (MIT) at commit `f37dab4`, not included: build it from its repository to compare.
 - libmali and libc++ come from the user's ChromeOS, sommelier and bwrap from the user's Chard
   installation; they are not distributed here.
