@@ -41,6 +41,7 @@ CC="gcc -O1 -I$VKH/include -I$REPO/compat-layer"
   $CC -o "$B/uaf_test" "$T/defer/uaf_test.c" -lvulkan
   $CC -o "$B/noatt_test" "$T/noatt/noatt_test.c" -lvulkan -lm
   $CC -o "$B/cached_readback_test" "$REPO/wsi/tests/cached_readback_test.c" -lvulkan
+  $CC -o "$B/pacing_test" "$REPO/wsi/tests/pacing_test.c" -lvulkan -lxcb
   cd "$B"
   spirv-as "$T/clip/vs.spvasm" -o vs.vert.spv
   spirv-as "$T/clip/fs_read.spvasm" -o fs_read.frag.spv
@@ -65,6 +66,8 @@ check vkcube-wayland  '^done$'                                     sh -c "$VK vk
 check vkcube-xcb      '^done$'                                     sh -c "$VK vkcube --wsi xcb --c 120 && echo done"
 check vkcube-xcb-shm  'SHM images in cached memory'                sh -c "$VK WSI_NO_WAYLAND_BYPASS=1 VULKAN_WSI_DEBUG_LEVEL=3 vkcube --wsi xcb --c 120"
 check wsi-cached-readback 'wrong frames -> OK$'                               $VK "$B/cached_readback_test" 200
+# X11 SHM path (Steam games): frames of 12-18 ms (avg 15) must still give a steady 60 FPS
+check shm-pacing      '= (59|60)\.[0-9] FPS'                  $VK WSI_NO_WAYLAND_BYPASS=1 "$B/pacing_test" 600 12 18
 check vkmark-mailbox  'FPS: ([2-9][0-9]{2}|[0-9]{4,})'          $VK vkmark -b cube:duration=4
 check vkmark-fifo     'FPS: (5[0-9]|6[0-9]|7[0-9])\b'           $VK vkmark -p fifo -b cube:duration=3
 check zink-egl        'renderer: zink.*Mali'               $VK LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink MALI_ZINK_KOPPER_WAYLAND=1 eglinfo -B

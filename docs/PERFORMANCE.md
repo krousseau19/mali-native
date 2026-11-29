@@ -68,6 +68,12 @@ Zink) put their upload buffers and swapchains in that type.
   Details: `dmabuf-export/README.md`.
 
 ## Rejected
+- **Deeper present queue in the X11 SHM presenter** (2 Presents in flight instead of 1):
+  `wsi/tests/pacing_test` (run-tests `shm-pacing`) shows no difference: 12-18 ms frames give
+  60 FPS either way, 14-21 ms give 56.8 FPS either way. The swapchain's presentation thread
+  already decouples vkQueuePresent from the X11 Present. MAILBOX / IMMEDIATE on that path
+  stay at ~60 (vkmark xcb SHM: 60 / 58 / 56): Xwayland on exo completes at vblank. The 16/33 ms
+  alternation seen in Retrowave is GPU time > 16.7 ms, not presentation.
 - **GPU power settings** (`power_policy=always_on`, `min_freq` 1014 MHz): no effect on warm
   submit latency (~90-130 us in every case).
 - **Fast ETC2 (ETC1 modes only)**: 3x faster on random blocks, no gain on realistic content
