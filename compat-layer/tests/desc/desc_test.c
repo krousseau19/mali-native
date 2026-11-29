@@ -9,6 +9,10 @@ int main(int argc,char**argv){
   uint32_t WHICH=atoi(argv[1]); const uint32_t N=100000;
   VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,.apiVersion=VK_API_VERSION_1_3};VkInstanceCreateInfo ici={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,.pApplicationInfo=&app};
   VkInstance inst;CK(vkCreateInstance(&ici,0,&inst));uint32_t n=1;VkPhysicalDevice pd;vkEnumeratePhysicalDevices(inst,&n,&pd);vkGetPhysicalDeviceMemoryProperties(pd,&mp);
+  VkPhysicalDeviceVulkan12Features avail_v12={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+  VkPhysicalDeviceFeatures2 avail_f2={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,.pNext=&avail_v12};
+  vkGetPhysicalDeviceFeatures2(pd,&avail_f2);
+  if(!(avail_v12.descriptorIndexing&&avail_v12.runtimeDescriptorArray&&avail_v12.descriptorBindingPartiallyBound&&avail_v12.descriptorBindingVariableDescriptorCount&&avail_v12.shaderStorageBufferArrayNonUniformIndexing&&avail_v12.shaderSampledImageArrayNonUniformIndexing&&avail_v12.descriptorBindingStorageBufferUpdateAfterBind&&avail_v12.descriptorBindingSampledImageUpdateAfterBind)){printf("SKIP: GPU lacks Vulkan 1.2 descriptorIndexing features\n");return 77;}
   float pr=1;VkDeviceQueueCreateInfo q={.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,.queueCount=1,.pQueuePriorities=&pr};
   VkPhysicalDeviceVulkan12Features v12={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,.descriptorIndexing=1,.runtimeDescriptorArray=1,.descriptorBindingPartiallyBound=1,.descriptorBindingVariableDescriptorCount=1,.shaderStorageBufferArrayNonUniformIndexing=1,.shaderSampledImageArrayNonUniformIndexing=1,.descriptorBindingStorageBufferUpdateAfterBind=1,.descriptorBindingSampledImageUpdateAfterBind=1};
   VkPhysicalDeviceFeatures2 f2={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,.pNext=&v12};

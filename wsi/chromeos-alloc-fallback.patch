@@ -1,0 +1,375 @@
+diff --git a/util/wsialloc/wsialloc_dma_buf_heaps.c b/util/wsialloc/wsialloc_dma_buf_heaps.c
+index a4c88f0..bcb4d4d 100644
+--- a/util/wsialloc/wsialloc_dma_buf_heaps.c
++++ b/util/wsialloc/wsialloc_dma_buf_heaps.c
+@@ -22,6 +22,7 @@
+  * SOFTWARE.
+  */
+ 
++#define _GNU_SOURCE
+ #include "wsialloc.h"
+ #include "wsialloc_helpers.h"
+ 
+@@ -30,13 +31,27 @@
+ #include <fcntl.h>
+ #include <stdbool.h>
+ #include <stdint.h>
++#include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
+ #include <sys/ioctl.h>
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ #include <sys/mman.h>
+ #include <unistd.h>
++#include <drm.h>
+ #include <linux/dma-heap.h>
++#include <linux/udmabuf.h>
++
++struct drm_mtk_gem_create_local
++{
++   uint64_t size;
++   uint32_t flags;
++   uint32_t handle;
++};
++#define DRM_MTK_GEM_CREATE_LOCAL 0x00
++#define DRM_IOCTL_MTK_GEM_CREATE_LOCAL \
++   DRM_IOWR(DRM_COMMAND_BASE + DRM_MTK_GEM_CREATE_LOCAL, struct drm_mtk_gem_create_local)
+ 
+ /**
+  * @brief Version of the wsialloc interface we are implementing in this file.
+@@ -56,10 +71,17 @@ const uint32_t WSIALLOC_IMPLEMENTATION_VERSION_SYMBOL = WSIALLOC_IMPLEMENTATION_
+ #define STR_EXPAND(tok...) #tok
+ #define STR(tok) STR_EXPAND(tok)
+ 
++enum wsialloc_backend
++{
++   WSIALLOC_BACKEND_DMA_HEAP = 0,
++   WSIALLOC_BACKEND_MTK_GEM = 1,
++   WSIALLOC_BACKEND_UDMABUF = 2,
++};
++
+ struct wsialloc_allocator
+ {
+-   /* File descriptor for a DMA-BUF heap for allocating memory accessible to
+-    * the windowing system (display, compositor, etc.)
++   /* File descriptor for a DMA-BUF allocator backend (dma_heap, drm, or udmabuf)
++    * accessible to the windowing system (display, compositor, etc.)
+     */
+    int memory_fd;
+ 
+@@ -67,9 +89,23 @@ struct wsialloc_allocator
+     * accessible to the windowing system.
+     */
+    int protected_fd;
++
++   enum wsialloc_backend backend;
+ };
+ 
+-static int allocate(int fd, uint64_t size)
++static uint64_t page_align_size(uint64_t size)
++{
++   long ps = sysconf(_SC_PAGESIZE);
++   uint64_t page_size = (ps > 0) ? (uint64_t)ps : 4096u;
++   uint64_t mask = page_size - 1u;
++   if (size > UINT64_MAX - mask)
++   {
++      return size;
++   }
++   return (size + mask) & ~mask;
++}
++
++static int allocate_dma_heap(int fd, uint64_t size)
+ {
+    assert(size > 0);
+    assert(fd != -1);
+@@ -84,10 +120,85 @@ static int allocate(int fd, uint64_t size)
+    {
+       return -errno;
+    }
+-   assert(heap_data.fd > 0);
++   assert(heap_data.fd >= 0);
+    return heap_data.fd;
+ }
+ 
++static int allocate_mtk_gem(int drm_fd, uint64_t size)
++{
++   assert(size > 0);
++   assert(drm_fd != -1);
++
++   uint64_t alloc_size = page_align_size(size);
++   struct drm_mtk_gem_create_local gem = {
++      .size = alloc_size,
++      .flags = 0,
++      .handle = 0,
++   };
++
++   if (ioctl(drm_fd, DRM_IOCTL_MTK_GEM_CREATE_LOCAL, &gem) != 0)
++   {
++      return -errno;
++   }
++
++   struct drm_prime_handle prime = {
++      .handle = gem.handle,
++      .flags = DRM_RDWR | DRM_CLOEXEC,
++      .fd = -1,
++   };
++   int ret = ioctl(drm_fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &prime);
++   int saved_errno = (ret != 0) ? errno : 0;
++
++   struct drm_gem_close close_req = {
++      .handle = gem.handle,
++      .pad = 0,
++   };
++   ioctl(drm_fd, DRM_IOCTL_GEM_CLOSE, &close_req);
++
++   if (ret != 0)
++   {
++      return -saved_errno;
++   }
++   assert(prime.fd >= 0);
++   return prime.fd;
++}
++
++static int allocate_udmabuf(int udmabuf_fd, uint64_t size)
++{
++   assert(size > 0);
++   assert(udmabuf_fd != -1);
++
++   uint64_t alloc_size = page_align_size(size);
++   int mfd = memfd_create("wsialloc", MFD_CLOEXEC | MFD_ALLOW_SEALING);
++   if (mfd < 0)
++   {
++      return -errno;
++   }
++
++   if (ftruncate(mfd, (off_t)alloc_size) != 0 || fcntl(mfd, F_ADD_SEALS, F_SEAL_SHRINK) != 0)
++   {
++      int saved_errno = errno;
++      close(mfd);
++      return -saved_errno;
++   }
++
++   struct udmabuf_create create = {
++      .memfd = (uint32_t)mfd,
++      .flags = UDMABUF_FLAGS_CLOEXEC,
++      .offset = 0,
++      .size = alloc_size,
++   };
++   int dmabuf_fd = ioctl(udmabuf_fd, UDMABUF_CREATE, &create);
++   int saved_errno = (dmabuf_fd < 0) ? errno : 0;
++   close(mfd);
++
++   if (dmabuf_fd < 0)
++   {
++      return -saved_errno;
++   }
++   return dmabuf_fd;
++}
++
+ static int dma_allocate(const wsialloc_allocator *allocator, const wsialloc_allocate_info *info, uint64_t size)
+ {
+    assert(allocator != NULL);
+@@ -96,39 +207,144 @@ static int dma_allocate(const wsialloc_allocator *allocator, const wsialloc_allo
+ 
+    /* The only error that can be encountered on allocations is lack of resources. Other parameter validation and
+     * support checks are done on format selection. */
+-   int alloc_fd = allocator->memory_fd;
+    if (info->flags & WSIALLOC_ALLOCATE_PROTECTED)
+    {
+-      alloc_fd = allocator->protected_fd;
++      if (allocator->protected_fd < 0)
++      {
++         assert(false);
++         return -1;
++      }
++      return allocate_dma_heap(allocator->protected_fd, size);
+    }
++
++   int alloc_fd = allocator->memory_fd;
+    if (alloc_fd < 0)
+    {
+       assert(false);
+       return -1;
+    }
+ 
+-   return allocate(alloc_fd, size);
++   switch (allocator->backend)
++   {
++   case WSIALLOC_BACKEND_DMA_HEAP:
++      return allocate_dma_heap(alloc_fd, size);
++   case WSIALLOC_BACKEND_MTK_GEM:
++      return allocate_mtk_gem(alloc_fd, size);
++   case WSIALLOC_BACKEND_UDMABUF:
++      return allocate_udmabuf(alloc_fd, size);
++   default:
++      return -EINVAL;
++   }
++}
++
++static int try_open_dma_heap(void)
++{
++   return open("/dev/dma_heap/" STR(WSIALLOC_MEMORY_HEAP_NAME), O_RDWR | O_CLOEXEC);
++}
++
++static int try_open_mtk_gem(void)
++{
++   for (int minor = 128; minor < 136; minor++)
++   {
++      char path[32];
++      snprintf(path, sizeof(path), "/dev/dri/renderD%d", minor);
++      int fd = open(path, O_RDWR | O_CLOEXEC);
++      if (fd < 0)
++      {
++         continue;
++      }
++
++      char name[32] = { 0 };
++      struct drm_version ver = { 0 };
++      ver.name_len = sizeof(name) - 1;
++      ver.name = name;
++      if (ioctl(fd, DRM_IOCTL_VERSION, &ver) != 0)
++      {
++         close(fd);
++         continue;
++      }
++      size_t len = ver.name_len < sizeof(name) ? ver.name_len : sizeof(name) - 1;
++      name[len] = '\0';
++      if (strcmp(name, "mediatek") != 0)
++      {
++         close(fd);
++         continue;
++      }
++
++      int test_fd = allocate_mtk_gem(fd, 4096);
++      if (test_fd >= 0)
++      {
++         close(test_fd);
++         return fd;
++      }
++      close(fd);
++   }
++   return -1;
++}
++
++static int try_open_udmabuf(void)
++{
++   int fd = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
++   if (fd < 0)
++   {
++      return -1;
++   }
++   int test_fd = allocate_udmabuf(fd, 4096);
++   if (test_fd >= 0)
++   {
++      close(test_fd);
++      return fd;
++   }
++   close(fd);
++   return -1;
+ }
+ 
+ wsialloc_error wsialloc_new(wsialloc_allocator **allocator)
+ {
+    assert(allocator != NULL);
+ 
+-   wsialloc_allocator *dma_buf_heaps = malloc(sizeof(*dma_buf_heaps));
+-   if (NULL == dma_buf_heaps)
++   const char *pref = getenv("WSI_ALLOCATOR");
++   if (pref && strcmp(pref, "none") == 0)
+    {
+       return WSIALLOC_ERROR_NO_RESOURCE;
+    }
+ 
+-   dma_buf_heaps->memory_fd = open("/dev/dma_heap/" STR(WSIALLOC_MEMORY_HEAP_NAME), O_RDWR);
+-   dma_buf_heaps->protected_fd = -1;
++   bool auto_mode = (pref == NULL || pref[0] == '\0' || strcmp(pref, "auto") == 0);
++   int fd = -1;
++   enum wsialloc_backend backend = WSIALLOC_BACKEND_DMA_HEAP;
++
++   if (auto_mode || strcmp(pref, "dma_heap") == 0)
++   {
++      fd = try_open_dma_heap();
++      backend = WSIALLOC_BACKEND_DMA_HEAP;
++   }
++   if (fd < 0 && (auto_mode || strcmp(pref, "mtk_gem") == 0))
++   {
++      fd = try_open_mtk_gem();
++      backend = WSIALLOC_BACKEND_MTK_GEM;
++   }
++   if (fd < 0 && (auto_mode || strcmp(pref, "udmabuf") == 0))
++   {
++      fd = try_open_udmabuf();
++      backend = WSIALLOC_BACKEND_UDMABUF;
++   }
+ 
+-   if (dma_buf_heaps->memory_fd < 0)
++   if (fd < 0)
+    {
+-      free(dma_buf_heaps);
+       return WSIALLOC_ERROR_NO_RESOURCE;
+    }
+ 
++   wsialloc_allocator *dma_buf_heaps = malloc(sizeof(*dma_buf_heaps));
++   if (NULL == dma_buf_heaps)
++   {
++      close(fd);
++      return WSIALLOC_ERROR_NO_RESOURCE;
++   }
++
++   dma_buf_heaps->memory_fd = fd;
++   dma_buf_heaps->protected_fd = -1;
++   dma_buf_heaps->backend = backend;
++
+    *allocator = dma_buf_heaps;
+    return WSIALLOC_ERROR_NONE;
+ }
+diff --git a/wsi/x11/swapchain.cpp b/wsi/x11/swapchain.cpp
+index 35bd788..18a8b99 100644
+--- a/wsi/x11/swapchain.cpp
++++ b/wsi/x11/swapchain.cpp
+@@ -121,10 +121,19 @@ swapchain::~swapchain()
+     * for the full 250ms semaphore timeout.  The thread checks
+     * m_page_flip_thread_run after waking and will exit cleanly. */
+    m_page_flip_thread_run = false;
+-   m_page_flip_semaphore.post();
++   if (m_thread_sem_defined)
++   {
++      m_page_flip_semaphore.post();
++   }
+ 
+    /* Call the base's teardown */
+    teardown();
++
++   if (m_wsi_allocator != nullptr)
++   {
++      wsialloc_delete(m_wsi_allocator);
++      m_wsi_allocator = nullptr;
++   }
+ }
+ 
+ VkResult swapchain::init_platform(VkDevice device, const VkSwapchainCreateInfoKHR *swapchain_create_info,
+@@ -147,8 +156,8 @@ VkResult swapchain::init_platform(VkDevice device, const VkSwapchainCreateInfoKH
+    WSIALLOC_ASSERT_VERSION();
+    if (wsialloc_new(&m_wsi_allocator) != WSIALLOC_ERROR_NONE)
+    {
+-      WSI_LOG_ERROR("Failed to create wsi allocator.");
+-      return VK_ERROR_INITIALIZATION_FAILED;
++      WSI_LOG_WARNING("x11 swapchain: no DMA-BUF allocator available, falling back to SHM");
++      m_wsi_allocator = nullptr;
+    }
+ 
+    uint32_t w = swapchain_create_info->imageExtent.width;
+@@ -260,6 +269,12 @@ VkResult swapchain::init_platform(VkDevice device, const VkSwapchainCreateInfoKH
+       }
+    }
+ 
++   /* Zero-copy presenters (bypass / DRI3) require a DMA-BUF allocator. */
++   if (m_wsi_allocator == nullptr)
++   {
++      preferred = preferred_presenter::SHM;
++   }
++
+    /* 3. Try the preferred presenter, with fallback chain:
+     *    bypass → DRI3 → SHM
+     *    DRI3 → bypass → SHM */

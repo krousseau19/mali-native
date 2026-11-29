@@ -9,6 +9,7 @@
 # Steam Linux Runtime 4 arm64 is installed; skipped otherwise.
 # Exit code 0 = all OK. Detailed logs in the directory printed at the end (kept on failure).
 set -u
+export PATH="$HOME/.local/bin:$PATH"
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 INSTALLED=0; FAULTS=0; TRACKED=0
 for a in "$@"; do case "$a" in --installed) INSTALLED=1;; --with-faults) FAULTS=1;; --tracked) TRACKED=1;; *) echo "unknown option: $a"; exit 2;; esac; done
@@ -58,12 +59,18 @@ check() {  # check <name> <expected pattern (grep -E)> <command...>
     local name=$1 pat=$2; shift 2
     (cd "$B" && timeout 120 "$@") > "$LOG/$name.txt" 2>&1; local rc=$?
     if grep -qE "$pat" "$LOG/$name.txt"; then pass=$((pass+1)); RES+="OK    $name\n"
+    elif [ $rc -eq 77 ] || grep -q '^SKIP:' "$LOG/$name.txt"; then
+        RES+="SKIP  $name ($(grep '^SKIP:' "$LOG/$name.txt" | head -n1))\n"
     else fail=$((fail+1)); RES+="FAIL  $name (rc=$rc, see $LOG/$name.txt)\n"; fi
 }
 check vulkaninfo      'deviceName += Mali'                 $VK vulkaninfo --summary
 check vkcube-wayland  '^done$'                                     sh -c "$VK vkcube --wsi wayland --c 120 && echo done"
 check vkcube-xcb      '^done$'                                     sh -c "$VK vkcube --wsi xcb --c 120 && echo done"
 check vkcube-xcb-shm  'SHM images in cached memory'                sh -c "$VK WSI_NO_WAYLAND_BYPASS=1 VULKAN_WSI_DEBUG_LEVEL=3 vkcube --wsi xcb --c 120"
+if grep -q 'DRIVER=mediatek-drm' /sys/class/drm/renderD*/device/uevent 2>/dev/null; then
+check wsi-mtk-gem     '^done$'                                     sh -c "$VK WSI_ALLOCATOR=mtk_gem vkcube --wsi wayland --c 60 && echo done"
+fi
+check wsi-shm-noalloc '^done$'                                     sh -c "$VK WSI_ALLOCATOR=none vkcube --wsi xcb --c 60 && echo done"
 check wsi-cached-readback 'wrong frames -> OK$'                               $VK "$B/cached_readback_test" 200
 # X11 SHM path (Steam games): frames of 12-18 ms (avg 15) must still give a steady 60 FPS
 check shm-pacing      '= (59|60)\.[0-9] FPS'                  $VK WSI_NO_WAYLAND_BYPASS=1 "$B/pacing_test" 600 12 18

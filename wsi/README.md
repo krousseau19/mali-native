@@ -8,7 +8,7 @@ patches in this directory. It implements `VK_KHR_wayland_surface`, `VK_KHR_xcb_s
 ## Presentation paths
 | App | Path | Notes |
 |---|---|---|
-| Wayland | swapchain images allocated in `/dev/dma_heap/system`, sent to exo (`/run/chrome/wayland-0`) with `zwp_linux_dmabuf_v1` | zero-copy |
+| Wayland | swapchain images allocated in `/dev/dma_heap/system` (fallback: `mediatek-drm` GEM on `/dev/dri/renderD*` or `/dev/udmabuf`), sent to exo (`/run/chrome/wayland-0`) with `zwp_linux_dmabuf_v1` | zero-copy |
 | X11 (default) | "Wayland bypass": the layer opens its own Wayland surface on exo and presents dma-bufs there | zero-copy, but that window gets **no keyboard/mouse input** |
 | X11, `WSI_NO_WAYLAND_BYPASS=1` | MIT-SHM: CPU copy of each frame into the app's Xwayland window | used by the game wrappers |
 | X11 with DRI3 | DRI3/Present pixmaps from dma-bufs | only when Xwayland offers DRI3, which Chard's Xwayland does not (no glamor on libmali) |
@@ -42,11 +42,18 @@ patches in this directory. It implements `VK_KHR_wayland_surface`, `VK_KHR_xcb_s
 5. **`chromeos-maint1-present-mode-init.patch`** — `VK_EXT_swapchain_maintenance1`: present
    modes given at swapchain creation were compared with an uninitialised value ("present
    modes incompatible", `VK_ERROR_INITIALIZATION_FAILED` with Blender's Vulkan backend).
+6. **`chromeos-alloc-fallback.patch`** — DMA-BUF allocator fallback + X11 teardown fixes:
+   falls back to `mediatek-drm` GEM (`DRM_IOCTL_MTK_GEM_CREATE` on `/dev/dri/renderD*`) or
+   `/dev/udmabuf` when `/dev/dma_heap/system` is missing (ChromeOS 5.15 MediaTek); lets X11
+   swapchains fall back to MIT-SHM cleanly with no DMA-BUF allocator; guards
+   `m_page_flip_semaphore.post()` with `m_thread_sem_defined` in `x11::swapchain::~swapchain()`
+   (fixes glibc `tpp.c:83` core dump on early init failure) and frees `m_wsi_allocator`.
 
 ## Environment variables
 | Variable | Effect |
 |---|---|
 | `DISABLE_WSI_LAYER=1` | disable the layer |
+| `WSI_ALLOCATOR` | `auto` (default: `dma_heap` -> `mtk_gem` -> `udmabuf`), `dma_heap`, `mtk_gem`, `udmabuf`, or `none` (forces X11 SHM fallback) |
 | `WSI_NO_WAYLAND_BYPASS=1` | X11: no bypass window (DRI3 if available, else SHM) |
 | `WSI_SHM_COHERENT=1` | SHM images in uncached coherent memory (old behaviour) |
 | `WSI_SHM_VSYNC`, `WSI_SHM_NO_PRESENT` | SHM presenter pacing / Present extension tweaks |

@@ -93,7 +93,8 @@ repository; Proton is installed from Steam (step 4).
 
 - ARM64 Chromebook with a Mali GPU, developer mode, [Chard](https://github.com/shadowed1/Chard) Arch installed (it provides the
   chroot, `sommelier`, Xwayland, Steam ARM64 and `/usr/local/bubblepatch/bin/bwrap`).
-- In the chroot: `/dev/mali0` read/write, `/dev/dma_heap/system` (group `ml-core`),
+- In the chroot: `/dev/mali0` read/write, `/dev/dma_heap/system` (group `ml-core`, or
+  `/dev/dri/renderD128` on MediaTek kernels without `/dev/dma_heap`),
   `/run/chrome/wayland-0` (exo), passwordless `sudo -n`, ChromeOS files under `/opt`
   (`/opt/libmali/libmali.so.*`, `/opt/usr/lib64/libc++.so.1.0`, `libc++abi.so.1.0`).
 - For games: Steam ARM64 (from Chard) and Proton Experimental (ARM64).
