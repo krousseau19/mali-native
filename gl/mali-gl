@@ -1,18 +1,127 @@
 #!/bin/sh
 # Run an OpenGL / OpenGL ES application natively on ChromeOS's proprietary
-# Mali GPU via Mesa Zink Kopper -> Mali Vulkan zero-copy DMA-BUF,
-# while keeping virgl/Venus as the system default.
+# Mali GPU via Mesa Zink -> Mali Vulkan (/dev/mali0), while keeping virgl/Venus
+# as the system default.
+# - Wayland EGL apps use Kopper zero-copy DMA-BUF directly on ChromeOS exo.
+# - X11 EGL / GLX apps use Zink over MIT-SHM; if the current Xwayland lacks GLX
+#   (Chard's default sommelier -X --glamor), a persistent GLX-capable Xwayland
+#   is started for the session and reused across calls.
 
 if [ "$#" -eq 0 ]; then
     echo "Usage: mali-gl <command> [args...]" >&2
     echo "Examples:" >&2
     echo "  mali-gl eglinfo -B" >&2
+    echo "  mali-gl glxinfo -B" >&2
+    echo "  mali-gl glxgears" >&2
     echo "  mali-gl supertuxkart" >&2
     exit 2
 fi
 
+MALI_VK="${MALI_VK:-/usr/local/bin/mali-vk}"
+
+has_glx() {
+    [ -n "${1:-}" ] && xdpyinfo -display "$1" 2>/dev/null | grep -qx '[[:space:]]*GLX'
+}
+
+start_glx_xwayland() {
+    rm -f "$DISP_FILE"
+    if [ "${MALI_GL_SOMMELIER_LOG:-0}" = "1" ]; then
+        SOMMELIER_ERR="$LOG_FILE"
+    else
+        SOMMELIER_ERR="/dev/null"
+    fi
+
+    SETSID=""
+    if command -v setsid >/dev/null 2>&1; then
+        SETSID="setsid"
+    fi
+
+    # Detach stdio and close lock fd 9 so callers using pipelines or command
+    # substitution do not hang and the lock is released as soon as init finishes.
+    (
+        exec $SETSID env -u GALLIUM_DRIVER -u MESA_LOADER_DRIVER_OVERRIDE -u SOMMELIER_GLAMOR \
+            -u VN_DEBUG -u VTEST_SOCKET_NAME -u EGL_PLATFORM \
+            sommelier -X --display=/run/chrome/wayland-0 --noop-driver \
+                --fullscreen-mode=plain --direct-scale --stable-scaling \
+                --enable-xshape --allow-xwayland-emulate-screen-pos-size \
+                --only-client-can-exit-fullscreen --frame-color=#202020 \
+                --enable-linux-dmabuf \
+                --xwayland-path=/usr/bin/Xwayland --xwayland-gl-driver-path=/usr/lib/dri \
+                -- sh -c 'printf "%s\n" "$DISPLAY" > "$1.tmp" && mv "$1.tmp" "$1"; exec tail -f /dev/null' \
+                mali-gl-xwayland "$DISP_FILE"
+    ) 9>&- </dev/null >/dev/null 2>"$SOMMELIER_ERR" &
+
+    i=0
+    while [ "$i" -lt 100 ]; do
+        if [ -r "$DISP_FILE" ]; then
+            SAVED_DISP=$(cat "$DISP_FILE" 2>/dev/null)
+            if has_glx "$SAVED_DISP"; then
+                export DISPLAY="$SAVED_DISP"
+                return 0
+            fi
+        fi
+        sleep 0.05
+        i=$((i + 1))
+    done
+    return 1
+}
+
+ensure_glx_xwayland() {
+    if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -w "$XDG_RUNTIME_DIR" ]; then
+        RUNTIME_DIR="$XDG_RUNTIME_DIR"
+    else
+        RUNTIME_DIR="${TMPDIR:-/tmp}"
+    fi
+    UID_NUM=$(id -u)
+    DISP_FILE="$RUNTIME_DIR/mali-gl-xwayland-$UID_NUM.display"
+    LOCK_FILE="$RUNTIME_DIR/mali-gl-xwayland-$UID_NUM.lock"
+    LOG_FILE="$RUNTIME_DIR/mali-gl-xwayland-$UID_NUM.log"
+
+    if [ -r "$DISP_FILE" ]; then
+        SAVED_DISP=$(cat "$DISP_FILE" 2>/dev/null)
+        if has_glx "$SAVED_DISP"; then
+            export DISPLAY="$SAVED_DISP"
+            return 0
+        fi
+    fi
+
+    if command -v flock >/dev/null 2>&1; then
+        exec 9>"$LOCK_FILE" 2>/dev/null || { start_glx_xwayland; return; }
+        flock -x 9 2>/dev/null || true
+        rc=1
+        if [ -r "$DISP_FILE" ]; then
+            SAVED_DISP=$(cat "$DISP_FILE" 2>/dev/null)
+            if has_glx "$SAVED_DISP"; then
+                export DISPLAY="$SAVED_DISP"
+                rc=0
+            fi
+        fi
+        if [ "$rc" -ne 0 ] && start_glx_xwayland; then
+            rc=0
+        fi
+        exec 9>&-
+        return "$rc"
+    fi
+
+    start_glx_xwayland
+}
+
+if [ "${MALI_GL_XWAYLAND:-1}" != "0" ] && \
+   command -v sommelier >/dev/null 2>&1 && \
+   [ -x /usr/bin/Xwayland ] && \
+   [ -S /run/chrome/wayland-0 ] && \
+   command -v xdpyinfo >/dev/null 2>&1 && \
+   ! has_glx "${DISPLAY:-}"; then
+    ensure_glx_xwayland
+fi
+
 unset GALLIUM_DRIVER
 unset VTEST_SOCKET_NAME
+# Chard exports EGL_PLATFORM=wayland alongside GDK_BACKEND=x11, which makes Mesa
+# interpret X11 Display* handles as wl_display* and crash in wl_proxy_create_wrapper.
+if [ "${EGL_PLATFORM:-}" = "wayland" ]; then
+    unset EGL_PLATFORM
+fi
 
 # On ChromeOS exo (zwp_linux_dmabuf_v1 v3 without wl_drm / v4 feedback),
 # setting LIBGL_ALWAYS_SOFTWARE=1 + MESA_LOADER_DRIVER_OVERRIDE=zink tells
@@ -23,6 +132,13 @@ unset VTEST_SOCKET_NAME
 export LIBGL_ALWAYS_SOFTWARE=1
 export MESA_LOADER_DRIVER_OVERRIDE=zink
 export MALI_ZINK_KOPPER_WAYLAND=1
+# X11 EGL/GLX apps need input in their Xwayland window rather than Wayland bypass.
+export WSI_NO_WAYLAND_BYPASS="${WSI_NO_WAYLAND_BYPASS:-1}"
 export ZINK_DEBUG="${ZINK_DEBUG:-quiet}"
+# Firefox's Wayland proxy deadlocks with Vulkan layers when Wayland isn't active.
+export MOZ_DISABLE_WAYLAND_PROXY="${MOZ_DISABLE_WAYLAND_PROXY:-1}"
+if [ "${GDK_BACKEND:-}" = "x11" ] || [ "${XDG_SESSION_TYPE:-}" = "x11" ]; then
+    export MOZ_ENABLE_WAYLAND="${MOZ_ENABLE_WAYLAND:-0}"
+fi
 
-exec /usr/local/bin/mali-vk "$@"
+exec "$MALI_VK" "$@"

@@ -18,7 +18,7 @@ SOMMELIER_BIN="/usr/local/bin/sommelier-gaming"
 [ -x "$SOMMELIER_BIN" ] || SOMMELIER_BIN="sommelier"
 
 # Xwayland must not inherit the virgl / Venus settings of the calling shell.
-XWL_ENV=(-u GALLIUM_DRIVER -u SOMMELIER_GLAMOR -u VN_DEBUG)
+XWL_ENV=(-u GALLIUM_DRIVER -u MESA_LOADER_DRIVER_OVERRIDE -u SOMMELIER_GLAMOR -u VN_DEBUG)
 
 # Controllers (Steam Input): Steam creates its virtual gamepad through /dev/uinput and Wine
 # reads it through /dev/input/eventN; both are host nodes of groups the chroot user is not

@@ -54,6 +54,15 @@ CC="gcc -O1 -I$VKH/include -I$BCDEC -I$REPO/compat-layer"
 
 # ---- run ----
 VK="env VK_DRIVER_FILES=$ICD VK_ICD_FILENAMES=$ICD VK_ADD_IMPLICIT_LAYER_PATH=$L"
+cat > "$B/mali-vk-test" <<EOF
+#!/bin/sh
+export VK_DRIVER_FILES='$ICD' VK_ICD_FILENAMES='$ICD' VK_ADD_IMPLICIT_LAYER_PATH='$L'
+unset VN_DEBUG
+exec "\$@"
+EOF
+chmod +x "$B/mali-vk-test"
+MALI_GL_BIN="$REPO/gl/mali-gl"
+[ $INSTALLED = 1 ] && MALI_GL_BIN=/usr/local/bin/mali-gl
 pass=0; fail=0; RES=""
 check() {  # check <name> <expected pattern (grep -E)> <command...>
     local name=$1 pat=$2; shift 2
@@ -77,6 +86,7 @@ check shm-pacing      '= (59|60)\.[0-9] FPS'                  $VK WSI_NO_WAYLAND
 check vkmark-mailbox  'FPS: ([2-9][0-9]{2}|[0-9]{4,})'          $VK vkmark -b cube:duration=4
 check vkmark-fifo     'FPS: (5[0-9]|6[0-9]|7[0-9])\b'           $VK vkmark -p fifo -b cube:duration=3
 check zink-egl        'renderer: zink.*Mali'               $VK LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink MALI_ZINK_KOPPER_WAYLAND=1 eglinfo -B
+check zink-glx        'OpenGL renderer string: zink.*Mali' env MALI_VK="$B/mali-vk-test" sh "$MALI_GL_BIN" glxinfo -B
 check bc-decode       'RESULT: ALL OK'                          $VK MALI_COMPAT_EMULATE_BC=1 MALI_COMPAT_BC_TRANSCODE=0 ./bc_test
 for m in A B C; do
 check clip-$m         "\[$m\] 0/4096 pixels wrong"              $VK MALI_COMPAT_EMULATE_CLIP=1 ./clip_gpu_test $m

@@ -140,11 +140,20 @@ mali-vk vkcube --wsi xcb              # X11 app, presented directly to exo ("Way
 WSI_NO_WAYLAND_BYPASS=1 mali-vk vkcube --wsi xcb   # X11 app inside its Xwayland window (SHM copy)
 mali-vk vkmark                        # benchmark (vkmark from vkmark/)
 mali-gl eglinfo -B                    # OpenGL/GLES through Zink: renderer "zink ... Mali"
+mali-gl glxinfo -B                    # X11 GLX through Zink (starts GLX Xwayland if needed)
+mali-gl glxgears
 mali-gl supertuxkart
 ```
-Without a wrapper everything keeps using Venus/virgl. GLX apps (`glxgears`) are not
-accelerated by `mali-gl` (no DRI3 in Chard's Xwayland); EGL apps (SDL2/3, GTK, Qt, most
-games and emulators) are.
+Without a wrapper everything keeps using Venus/virgl. Wayland EGL apps run zero-copy DMA-BUF
+on exo, while X11 EGL and GLX apps (`glxgears`, SDL2/3, Qt, emulators...) run via Zink over
+MIT-SHM (`mali-gl` automatically starts and reuses a session GLX-capable Xwayland when
+`$DISPLAY` lacks GLX and clears conflicting defaults like `EGL_PLATFORM=wayland`;
+`MALI_GL_XWAYLAND=0` disables the Xwayland fallback). `mali-gl firefox` runs WebRender,
+WebGL and WebGPU on Mali: make sure Safe Mode / Troubleshoot Mode is off (or reset
+`toolkit.startup.recent_crashes` to `0`) and, if acceleration or WebGPU remain blocklisted
+by `mesa/software-unknown` (`LIBGL_ALWAYS_SOFTWARE=1`), enable `gfx.webrender.all`,
+`webgl.force-enabled`, `dom.webgpu.enabled`, and `gfx.webgpu.ignore-blocklist` in
+`about:config`.
 
 ### Steam
 ```sh
