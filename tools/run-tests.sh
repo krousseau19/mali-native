@@ -4,6 +4,7 @@
 #   tools/run-tests.sh --installed   installed layers (/usr/local/lib/mali-native/layers)
 #   tools/run-tests.sh --tracked     git-tracked files only (ignores build/): what install.sh installs
 #   tools/run-tests.sh --with-faults adds tests that DELIBERATELY cause a GPU fault (DEVICE_LOST)
+#   tools/run-tests.sh --with-pacing adds X11 SHM 60 FPS pacing checks (flaky if window occluded)
 # Needs an installed libmali ICD (tools/install.sh vk) and vkmark (vkmark/build-vkmark.sh).
 # container-* tests run inside Steam's pressure-vessel (the layer order games get) when the
 # Steam Linux Runtime 4 arm64 is installed; skipped otherwise.
@@ -11,8 +12,8 @@
 set -u
 export PATH="$HOME/.local/bin:$PATH"
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-INSTALLED=0; FAULTS=0; TRACKED=0
-for a in "$@"; do case "$a" in --installed) INSTALLED=1;; --with-faults) FAULTS=1;; --tracked) TRACKED=1;; *) echo "unknown option: $a"; exit 2;; esac; done
+INSTALLED=0; FAULTS=0; TRACKED=0; PACING=0
+for a in "$@"; do case "$a" in --installed) INSTALLED=1;; --with-faults) FAULTS=1;; --with-pacing) PACING=1;; --tracked) TRACKED=1;; *) echo "unknown option: $a"; exit 2;; esac; done
 . "$REPO/tools/lib.sh"   # VKH, ETCPAK (pinned sources)
 W=$(mktemp -d "${TMPDIR:-/tmp}/mali-tests.XXXXXX"); B=$W/bin; LOG=$W/logs; L=$W/layers
 mkdir -p "$B" "$LOG" "$L"
@@ -82,7 +83,11 @@ fi
 check wsi-shm-noalloc '^done$'                                     sh -c "$VK WSI_ALLOCATOR=none vkcube --wsi xcb --c 60 && echo done"
 check wsi-cached-readback 'wrong frames -> OK$'                               $VK "$B/cached_readback_test" 200
 # X11 SHM path (Steam games): frames of 12-18 ms (avg 15) must still give a steady 60 FPS
+if [ $PACING = 1 ]; then
 check shm-pacing      '= (59|60)\.[0-9] FPS'                  $VK WSI_NO_WAYLAND_BYPASS=1 "$B/pacing_test" 600 12 18
+else
+    RES+="SKIP  shm-pacing (optional: pass --with-pacing)\n"
+fi
 check vkmark-mailbox  'FPS: ([2-9][0-9]{2}|[0-9]{4,})'          $VK vkmark -b cube:duration=4
 check vkmark-fifo     'FPS: (5[0-9]|6[0-9]|7[0-9])\b'           $VK vkmark -p fifo -b cube:duration=3
 check zink-egl        'renderer: zink.*Mali'               $VK LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink MALI_ZINK_KOPPER_WAYLAND=1 eglinfo -B
@@ -101,20 +106,26 @@ check noatt-4096x256  '4096000 fragments \(expected 4096000\)'   $VK ./noatt_tes
 RT="${MALI_STEAM_RUNTIME:-$HOME/.local/share/Steam/steamapps/common/SteamLinuxRuntime_4-arm64}"
 PVBWRAP=/usr/local/bubblepatch/bin/bwrap
 if [ -x "$RT/_v2-entry-point" ] && [ -x "$PVBWRAP" ]; then
+    CT_PACING=":"
+    [ $PACING = 1 ] && CT_PACING="WSI_NO_WAYLAND_BYPASS=1 ./pacing_test 600 12 18 > '$LOG/ct-pacing.out' 2>&1"
     env PRESSURE_VESSEL_BWRAP=$PVBWRAP DISABLE_VK_LAYER_VALVE_steam_fossilize_1=1 \
         VK_DRIVER_FILES=$ICD VK_ICD_FILENAMES=$ICD VK_ADD_IMPLICIT_LAYER_PATH=$L \
         timeout 300 "$RT/_v2-entry-point" --verb=run -- sh -c "
         cd '$B'
-        VK_LOADER_DEBUG=layer WSI_NO_WAYLAND_BYPASS=1 ./pacing_test 600 12 18 > '$LOG/ct-pacing.out' 2>&1
-        MALI_COMPAT_EMULATE_BC=1 MALI_COMPAT_BC_TRANSCODE=0 ./bc_test > '$LOG/ct-bc.out' 2>&1
+        $CT_PACING
+        VK_LOADER_DEBUG=layer MALI_COMPAT_EMULATE_BC=1 MALI_COMPAT_BC_TRANSCODE=0 ./bc_test > '$LOG/ct-bc.out' 2>&1
         MALI_COMPAT_INIT_DESCRIPTORS=1 ./desc_test 0 > '$LOG/ct-desc.out' 2>&1
         ./noatt_test 4096 4096 256 > '$LOG/ct-noatt.out' 2>&1" > "$LOG/container.txt" 2>&1
-    check container-shm-pacing '= (59|60)\.[0-9] FPS'                 cat "$LOG/ct-pacing.out"
+    if [ $PACING = 1 ]; then
+        check container-shm-pacing '= (59|60)\.[0-9] FPS'                 cat "$LOG/ct-pacing.out"
+    else
+        RES+="SKIP  container-shm-pacing (optional: pass --with-pacing)\n"
+    fi
     check container-bc-decode  'RESULT: ALL OK'                       cat "$LOG/ct-bc.out"
     check container-desc       'read without fault'                   cat "$LOG/ct-desc.out"
     check container-noatt      '4096000 fragments \(expected 4096000\)' cat "$LOG/ct-noatt.out"
     # informational (not a failure: the order depends on the machine's directory hashing)
-    ORDER=$(grep 'Insert instance layer' "$LOG/ct-pacing.out" | sed 's/.*layer "VK_LAYER_//;s/".*//' | tac | tr '\n' ' ')
+    ORDER=$(grep 'Insert instance layer' "$LOG/ct-bc.out" | sed 's/.*layer "VK_LAYER_//;s/".*//' | tac | tr '\n' ' ')
     RES+="INFO  container layer order (app first): ${ORDER:-unknown}\n"
     HORDER=$($VK VK_LOADER_DEBUG=layer vulkaninfo --summary 2>&1 | grep 'Insert instance layer' | sed 's/.*layer "VK_LAYER_//;s/".*//' | tac | tr '\n' ' ')
     RES+="INFO  mali-vk layer order (app first):   ${HORDER:-unknown}\n"

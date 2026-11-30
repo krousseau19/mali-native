@@ -229,7 +229,7 @@ Full lists: `compat-layer/README.md` (layer), `wsi/README.md` (WSI), `steam/READ
 
 ```sh
 sh compat-layer/build.sh       # or wsi/build.sh -> <component>/build/
-tools/run-tests.sh             # tests what was just built (--with-faults: deliberate GPU faults)
+tools/run-tests.sh             # tests what was just built (--with-pacing, --with-faults)
 tools/promote.sh compat-layer  # copy build/ over the tracked .so
 git commit -am "..."
 tools/install.sh compat-layer  # re-tests the committed files, then installs
