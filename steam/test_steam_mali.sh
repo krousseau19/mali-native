@@ -14,10 +14,7 @@ ln -sfn "$HOME/.local/share/Steam/ubuntu12_32" "$HOME/.steam/bin32"
 # Xwayland must not inherit the virgl / Venus settings of the calling shell.
 XWL_ENV=(-u GALLIUM_DRIVER -u MESA_LOADER_DRIVER_OVERRIDE -u SOMMELIER_GLAMOR -u VN_DEBUG)
 
-# Controllers (Steam Input): Steam creates its virtual gamepad through /dev/uinput and Wine
-# reads it through /dev/input/eventN; both are host nodes of groups the chroot user is not
-# in. mali-pad-access.sh grants this user an ACL on them while Steam runs (it follows this
-# process: exec keeps the PID). MALI_STEAM_PAD_ACCESS=0 disables it.
+# Grant temporary ACLs on /dev/uinput and /dev/input/event* for Steam Input virtual pads.
 PAD_LIB="${MALI_PAD_ACCESS_LIB:-/usr/local/lib/mali-native/mali-pad-access.sh}"
 if [ "${MALI_STEAM_PAD_ACCESS:-1}" = 1 ] && [ -r "$PAD_LIB" ]; then
   nohup sh "$PAD_LIB" --while $$ > /tmp/mali-pad-access.log 2>&1 &
@@ -54,10 +51,7 @@ exec env "${XWL_ENV[@]}" sommelier \
     export PRESSURE_VESSEL_BWRAP=/usr/local/bubblepatch/bin/bwrap
     export PRESSURE_VESSEL_FILESYSTEMS_RW=/run/chrome/virgl_test_server:/run/chrome/wayland-0
     export LD_LIBRARY_PATH="$HOME/.local/share/Steam/steamrtarm64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    # Fix Steam publicbeta (1795048523) SIGSEGV in libSDL3_image -> png_create_info_struct:
-    # steamui.so exports symbols from an embedded libpng 1.6.37 that interpose calls inside
-    # the system libpng16.so.16 loaded later via dlopen. Preloading libpng16.so.16 keeps
-    # libpng symbols consistent across the process.
+    # Avoid libpng symbol interposition between steamui.so embedded libpng and system libpng16.so.16.
     export LD_PRELOAD="libpng16.so.16${LD_PRELOAD:+:$LD_PRELOAD}"
     export SDL_VIDEODRIVER=wayland,x11
     export SDL_VIDEO_DRIVER=wayland,x11

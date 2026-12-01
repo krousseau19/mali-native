@@ -23,38 +23,23 @@ WRAPPER_LIB="${MALI_WRAPPER_LIB:-/usr/local/lib/mali-native/mali-wrapper-common.
 # PROTON_USE_WINED3D would replace DXVK by WineD3D (that is mali-proton).
 unset PROTON_USE_WINED3D
 
-# DXVK needs dynamic rendering & co: never hide extensions as for Zink.
+# DXVK needs dynamic rendering; do not hide extensions.
 export MALI_COMPAT_ZINK_SAFE=0
-# No in-flight submit cap: DXVK limits its own frames in flight (dxgi.maxFrameLatency)
-# and makes 2-3 submits per frame, so a cap of 3 made the CPU wait for the GPU in the
-# middle of each frame (frame-time spikes).
+# DXVK bounds its own frames in flight via dxgi.maxFrameLatency.
 export MALI_COMPAT_MAX_INFLIGHT="${MALI_COMPAT_MAX_INFLIGHT:-0}"
-# D3D11 requires BC1..BC7: emulated by VK_LAYER_mali_compat at submit.
+# Emulate BC1..BC7 textures (decompressed by default for fast loads; =1 transcodes to ETC2 for 4x less RAM).
 export MALI_COMPAT_EMULATE_BC=1
-# Default = plain BC decompression (several times faster than the ETC2 transcoder,
-# shorter loading stalls) at the cost of ~4x texture memory.
-# Texture-heavy games (Skyrim SE): MALI_COMPAT_BC_TRANSCODE=1 in the launch options.
 export MALI_COMPAT_BC_TRANSCODE="${MALI_COMPAT_BC_TRANSCODE:-0}"
-# DXVK requires robustBufferAccess2/robustImageAccess2 (VK_EXT_robustness2; libmali: no):
-# without them dxgi lists no adapter and the game crashes at start (null read in dxgi).
-# Faked; vkCreateDevice enables core robustBufferAccess instead.
+# DXVK requires robustBufferAccess2/robustImageAccess2 and shaderClip/CullDistance; emulate/fake both.
 export MALI_COMPAT_FAKE_ROBUSTNESS2=1
-# Render passes without any attachment (D3D11 UAV-only rendering) with a huge render
-# area -> libmali tiler OoM / DEVICE_LOST: clamped (no cost when it never happens).
 export MALI_COMPAT_CLAMP_NOATT="${MALI_COMPAT_CLAMP_NOATT:-1}"
-# DXVK's dxgi.dll requires shaderClip/CullDistance to list the Mali adapter, and libmali
-# crashes compiling SPIR-V ClipDistance: emulated (varying + discard), which also
-# reports shaderClip/CullDistance.
 export MALI_COMPAT_EMULATE_CLIP=1
-# GPU fault: write libmali's report to /tmp/mali-compat-fault.log, kill the game 3 s
-# later (instead of running on a dead GPU and filling the RAM), log pipeline crashes.
+# Fault reporting and clean exit after DEVICE_LOST.
 export MALI_COMPAT_FAULT_REPORT="${MALI_COMPAT_FAULT_REPORT:-1}"
 export MALI_COMPAT_EXIT_ON_DEVICE_LOST="${MALI_COMPAT_EXIT_ON_DEVICE_LOST:-1}"
 export MALI_COMPAT_CRASHLOG="${MALI_COMPAT_CRASHLOG:-1}"
-# Frame-pacing diagnostics in the log: MALI_COMPAT_STALL_MS=15 (off by default).
 
-# WINEDEBUG, memory profile / heap cap, tail padding, pipeline cache (libmali has no
-# VK_EXT_graphics_pipeline_library, so DXVK compiles full pipelines at draw time).
+# WINEDEBUG, memory profile / heap cap, tail padding, pipeline cache.
 mali_dx_defaults
 
 mali_run_game mali-dxvk "${MALI_DXVK_LOG:-/tmp/mali-dxvk-${SteamGameId:-game}.log}" "$@"

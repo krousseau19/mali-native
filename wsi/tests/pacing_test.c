@@ -1,12 +1,8 @@
 /* Frame pacing through the X11 SHM path (what Steam games use under Xwayland).
- * Simulates a game whose frames take a varying time: CPU "work" of MIN..MAX ms per frame
- * (uniform, deterministic), then clear + present (FIFO). Prints the FPS obtained and how many
- * frame intervals were >= 25 ms (a missed vblank at 60 Hz).
+ * Simulates a game whose frames take MIN..MAX ms of CPU work, then presents (FIFO).
+ * Prints the resulting FPS and how many intervals were >= 25 ms (missed vblank at 60 Hz).
  *   pacing_test [frames=300] [min_ms=10] [max_ms=20] [present mode: fifo|mailbox]
- * Measured 2026-11-29: 12-18 ms -> 60 FPS, 14-21 ms -> 56.8 FPS, 8-24 ms -> 60 FPS. The
- * swapchain's presentation thread already queues frames (vkQueuePresent does not wait for the
- * previous X11 Present), so a deeper queue in the SHM presenter changed nothing; only frames
- * longer than 16.7 ms on average lose vblanks. Needs DISPLAY (Xwayland). */
+ * Needs DISPLAY (Xwayland). */
 #include <xcb/xcb.h>
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_xcb.h>

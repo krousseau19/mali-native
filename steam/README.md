@@ -74,31 +74,23 @@ values win over the launch options (`MALI_GAME_ENV_FILE=<file>` picks another fi
 - Log: `/tmp/mali-vkd3d-<AppID>.log` (+ `.mem`, `.wmark`; previous run kept as `*.prev`).
 
 ### `mali-dxvk` (DX9-11)
-Separate script since 2026-11-28 (it used to be a symlink to `mali-vkd3d` and inherited its
-DX12 workarounds). Same base as `mali-vkd3d` (Valve layers / Fossilize removed,
-`FEX_DISKCACHE=0`, `ZINK_SAFE=0`, memory profile + DXVK
-`dxgi.maxDeviceMemory`, `MEM_PAD_KB=256`, pipeline cache, memory watchdog with kernel
-settings), with these differences:
-- `MAX_INFLIGHT=0`: DXVK limits its own frames in flight and makes 2-3 submits per frame;
-  the cap of 3 made the CPU wait for the GPU mid-frame (Retrowave: frame-time spikes).
-- `BC_TRANSCODE=0`: BC textures are decompressed (several times faster than the ETC2
-  transcoder: shorter loading stalls) but use ~4x the memory.
-  Texture-heavy games (Skyrim SE): `MALI_COMPAT_BC_TRANSCODE=1 mali-dxvk %command%`.
-- None of the vkd3d-proton-only workarounds (`VKD3D_FEATURE_LEVEL`, `FAKE_TEXEL_ALIGN`,
-  `INIT_DESCRIPTORS`). Kept: `FAKE_ROBUSTNESS2` (DXVK requires robustBufferAccess2 too:
-  without it dxgi finds no adapter and the game crashes at start) and `CLAMP_NOATT`.
+Same base as `mali-vkd3d` (Valve layers / Fossilize removed, `FEX_DISKCACHE=0`, `ZINK_SAFE=0`,
+memory profile + `dxgi.maxDeviceMemory`, `MEM_PAD_KB=256`, pipeline cache, memory watchdog),
+with these differences:
+- `MAX_INFLIGHT=0`: DXVK limits its own frames in flight via `dxgi.maxFrameLatency`.
+- `BC_TRANSCODE=0`: BC textures are decompressed for faster loads (~4x more VRAM; pass
+  `MALI_COMPAT_BC_TRANSCODE=1` for texture-heavy games).
+- Omits vkd3d-only flags (`VKD3D_FEATURE_LEVEL`, `FAKE_TEXEL_ALIGN`, `INIT_DESCRIPTORS`), keeps
+  `FAKE_ROBUSTNESS2` and `CLAMP_NOATT`.
 - Log: `/tmp/mali-dxvk-<AppID>.log` (+ `.mem`, `.wmark`, `*.prev`).
-- Frame-time spikes: `MALI_COMPAT_STALL_MS=15 mali-dxvk %command%` logs each long frame with
-  the time spent in the layer / waiting for the GPU / elsewhere. With vsync at 60 Hz, a GPU
-  frame slightly above 16.7 ms is shown for 33 ms: lower the resolution or cap with
-  `DXVK_FRAME_RATE=30` (a divisor of 60) for even frame times.
+- Frame-time diagnostics: `MALI_COMPAT_STALL_MS=15`; `DXVK_FRAME_RATE=30` gives even 60 Hz pacing.
 
 ### `mali-proton`
 WineD3D (`PROTON_USE_WINED3D=1`) -> OpenGL 4.5 -> Zink -> libmali, no virgl.
 `MALI_COMPAT_ZINK_SAFE=1`, `MAX_INFLIGHT=3`, `EXIT_ON_DEVICE_LOST=1`, `ZINK_HANG_ABORT=1`,
-`ZINK_DEBUG=quiet,noreorder,nobgc,nopc,norp,nogeneral,noshobj,flushsync` (Zink async paths
-caused CSF faults; without `flushsync` Zink can pile up hundreds of batch states and freeze the
-system on Unity/DX11 startup). Memory watchdog in PSI-only mode, kernel settings untouched.
+`ZINK_DEBUG=quiet,noreorder,nobgc,nopc,norp,nogeneral,noshobj,flushsync` (disables Zink
+async/reordering paths that fault or pile up batch states on Mali CSF). Memory watchdog runs
+in PSI-only mode without touching sysctls.
 
 ## Memory watchdog (`mali-game-guard.sh`)
 Why: kbase allocates GPU memory without direct reclaim. With ChromeOS's small free-memory
@@ -144,9 +136,8 @@ them, the next run restores them. Tested by `tools/run-tests.sh` (`guard-*`).
 | kernel | `sudo dmesg` / host `/proc/1/root/var/log/messages` (`mali` lines: CS faults, page faults) |
 
 ## Notes per game type
-- Monster Hunter Rise (DX12): playable with `mali-vkd3d`; GPU faults in some scenes (see main
-  README, known issues). MH Rise writes its own shader cache on a clean exit: quit from the game menu.
-- Skyrim SE (DX11): playable with `mali-dxvk`; stutters while streaming terrain = BC transcode
-  (`BC STALL` lines).
-- Unity / DX11 games via `mali-proton` (Megabonk, The Long Drive...): need the WSI
-  `swapchain_mutable_format` fix (included).
+- **DX12 (`mali-vkd3d`)**: games using internal shader caches (e.g. Monster Hunter Rise) should
+  be exited from their in-game menu so the cache is flushed.
+- **DX11 (`mali-dxvk`)**: terrain-streaming stutters come from CPU BC decoding (`BC STALL`
+  lines); pass `MALI_COMPAT_BC_TRANSCODE=1` to enable ETC2 caching and ~4x lower VRAM usage.
+- **Unity / DX11 via `mali-proton`**: relies on WSI `VK_KHR_swapchain_mutable_format` (included).

@@ -21,44 +21,27 @@ WRAPPER_LIB="${MALI_WRAPPER_LIB:-/usr/local/lib/mali-native/mali-wrapper-common.
 unset PROTON_USE_WINED3D
 unset PROTON_NO_D3D12
 
-# Do NOT enable MALI_COMPAT_ZINK_SAFE here: it hides VK_KHR_dynamic_rendering,
-# VK_EXT_dynamic_rendering_unused_attachments and VK_KHR_maintenance6, which are
-# REQUIRED by vkd3d-proton. Only cap in-flight submissions.
+# Do NOT enable MALI_COMPAT_ZINK_SAFE: vkd3d-proton requires dynamic rendering and maintenance6.
 export MALI_COMPAT_ZINK_SAFE=0
 export MALI_COMPAT_MAX_INFLIGHT="${MALI_COMPAT_MAX_INFLIGHT:-3}"
-# vkd3d-proton requires storageTexelBufferOffsetSingleTexelAlignment (libmali: 64B).
-# Faked by VK_LAYER_mali_compat; misaligned views are reported in the log.
+# Required by vkd3d-proton (libmali lacks 1B texel alignment and robustness2).
 export MALI_COMPAT_FAKE_TEXEL_ALIGN=1
-# vkd3d-proton requires robustBufferAccess2/robustImageAccess2 (libmali: no).
 export MALI_COMPAT_FAKE_ROBUSTNESS2=1
-# BC1..BC7 textures emulated by VK_LAYER_mali_compat (CPU decode at submit).
+# Emulate BC1..BC7 textures (transcoded to ETC2/EAC by default for ~4x less texture RAM).
 export MALI_COMPAT_EMULATE_BC=1
-# Transcode BCn -> ETC2/EAC (native compressed formats on Mali) instead of
-# decompressing: ~x4 less texture memory. BC6H / BC4-5 SNORM stay uncompressed.
 export MALI_COMPAT_BC_TRANSCODE="${MALI_COMPAT_BC_TRANSCODE:-1}"
-# D3D12 render passes without any attachment get renderArea 65536x65536 x256 layers
-# from vkd3d-proton -> libmali tiler OoM / DEVICE_LOST. Clamp them.
+# Clamp huge attachmentless render areas (avoids tiler OoM / DEVICE_LOST).
 export MALI_COMPAT_CLAMP_NOATT="${MALI_COMPAT_CLAMP_NOATT:-1}"
-# On DEVICE_LOST, dump libmali's VK_EXT_device_fault report -> /tmp/mali-compat-fault.log
+# Dump VK_EXT_device_fault reports on DEVICE_LOST.
 export MALI_COMPAT_FAULT_REPORT="${MALI_COMPAT_FAULT_REPORT:-1}"
-# Pre-fill new descriptor sets with null-resource descriptors: a never-written
-# storage-buffer descriptor reads GPU VA 0+offset on Mali (TRANSLATION_FAULT),
-# whereas AMD/NVIDIA zero descriptors act as null. Seen in MH Rise.
+# Pre-fill new descriptor sets with null descriptors (unwritten slots fault on Mali).
 export MALI_COMPAT_INIT_DESCRIPTORS="${MALI_COMPAT_INIT_DESCRIPTORS:-1}"
-# Mali native max = FL 11_0 (no vertexPipelineStoresAndAtomics, no sparse). Override.
 export VKD3D_FEATURE_LEVEL="${VKD3D_FEATURE_LEVEL:-12_0}"
 
-# Keep DXVK's dxgi.dll: vkd3d-proton swapchains only work through its
-# IDXGIVkSwapChainFactory (Wine's builtin dxgi -> swapchain fails -> crash).
-# DXVK requires shaderClip/CullDistance to list the Mali adapter, and libmali crashes
-# (NULL+0x50) compiling SPIR-V with BuiltIn ClipDistance: emulated (varying + fragment
-# discard), which also reports shaderClip/CullDistance.
+# Keep DXVK's dxgi.dll (required by vkd3d-proton) and emulate Clip/CullDistance.
 export MALI_COMPAT_EMULATE_CLIP=1
-# On the first VK_ERROR_DEVICE_LOST: write the fault report, then kill the game after
-# 3 s instead of letting it run on a dead GPU (2026-11-25: RAM filled up, whole
-# Chromebook went down). MALI_COMPAT_EXIT_ON_DEVICE_LOST=0 to keep the old behaviour.
+# Kill the process 3 s after DEVICE_LOST so it cannot keep allocating on a dead GPU.
 export MALI_COMPAT_EXIT_ON_DEVICE_LOST="${MALI_COMPAT_EXIT_ON_DEVICE_LOST:-1}"
-# Log native crashes inside vkCreateGraphicsPipelines -> /tmp/mali-compat-crash.log
 export MALI_COMPAT_CRASHLOG="${MALI_COMPAT_CRASHLOG:-1}"
 
 export VKD3D_DEBUG="${VKD3D_DEBUG:-warn}"

@@ -27,22 +27,14 @@ export LIBGL_KOPPER_DISABLE=1
 export MALI_ZINK_KOPPER_WAYLAND=1
 export MESA_GL_VERSION_OVERRIDE=4.5
 export MESA_GLSL_VERSION_OVERRIDE=450
-# Hide unstable libmali r51p0 extensions (host_image_copy, vertex_input_dynamic_state,
-# extended_dynamic_state3, dynamic_rendering[_local_read], maintenance6, etc.)
-# and disable Zink async/reordering/GENERAL-layout/RP-opt paths that trigger
-# Mali CSF CS_BUS_FAULT / FATAL_CS_INVALID_INSTRUCTION / VK_ERROR_DEVICE_LOST.
+# Hide unstable libmali extensions and disable Zink async/reordering paths that fault on Mali CSF.
 export MALI_COMPAT_ZINK_SAFE="${MALI_COMPAT_ZINK_SAFE:-1}"
-# Cap in-flight Vulkan queue submissions (defense-in-depth alongside flushsync)
-# so libmali's 16MB CSF command-buffer pool cannot grow unbounded.
+# Cap in-flight Vulkan queue submissions alongside flushsync to bound CSF command-buffer usage.
 export MALI_COMPAT_MAX_INFLIGHT="${MALI_COMPAT_MAX_INFLIGHT:-3}"
-# On the first VK_ERROR_DEVICE_LOST seen by VK_LAYER_mali_compat: kill the game after 3 s
-# (it would otherwise keep running on a dead GPU and fill the RAM).
+# Kill the process 3 s after VK_ERROR_DEVICE_LOST so it cannot keep allocating on a dead GPU.
 export MALI_COMPAT_EXIT_ON_DEVICE_LOST="${MALI_COMPAT_EXIT_ON_DEVICE_LOST:-1}"
-# Abort cleanly on VK_ERROR_DEVICE_LOST instead of looping and freezing ChromeOS.
 export ZINK_HANG_ABORT="${ZINK_HANG_ABORT:-1}"
-# flushsync prevents Zink's async flush queue from piling up ~550 zink_batch_state
-# objects (~20MB RSS / ~95MB virtual /dev/mali0 each -> 15GB RAM system freeze on
-# Unity/DX11 startup bursts like Megabonk).
+# flushsync prevents unbounded zink_batch_state accumulation during startup bursts.
 export ZINK_DEBUG="${ZINK_DEBUG:-quiet,noreorder,nobgc,nopc,norp,nogeneral,noshobj,flushsync}"
 export PROTON_USE_WINED3D=1
 

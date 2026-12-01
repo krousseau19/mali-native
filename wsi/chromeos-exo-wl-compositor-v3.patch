@@ -307,31 +307,6 @@ index 254fdbd..23a4e50 100644
           VkImageCompressionControlEXT compression_control = {};
  
           if (m_device_data.is_swapchain_compression_control_enabled())
-diff --git a/wsi/x11/dri3_presenter.cpp b/wsi/x11/dri3_presenter.cpp
-index 1bf3e63..3d7c8e7 100644
---- a/wsi/x11/dri3_presenter.cpp
-+++ b/wsi/x11/dri3_presenter.cpp
-@@ -54,6 +54,20 @@ dri3_presenter::~dri3_presenter()
- 
- bool dri3_presenter::query_dri3_present(xcb_connection_t *connection)
- {
-+   /* Check extension presence before sending extension requests; otherwise
-+    * libxcb marks the shared X11 connection as closed with
-+    * XCB_CONN_CLOSED_EXT_NOTSUPPORTED! */
-+   const xcb_query_extension_reply_t *dri3_ext = xcb_get_extension_data(connection, &xcb_dri3_id);
-+   if (!dri3_ext || !dri3_ext->present)
-+   {
-+      return false;
-+   }
-+   const xcb_query_extension_reply_t *present_ext = xcb_get_extension_data(connection, &xcb_present_id);
-+   if (!present_ext || !present_ext->present)
-+   {
-+      return false;
-+   }
-+
-    /* Check DRI3 extension */
-    auto dri3_cookie = xcb_dri3_query_version(connection, 1, 2);
-    auto *dri3_reply = xcb_dri3_query_version_reply(connection, dri3_cookie, nullptr);
 diff --git a/wsi/x11/shm_presenter.cpp b/wsi/x11/shm_presenter.cpp
 index 201e261..cb13de2 100644
 --- a/wsi/x11/shm_presenter.cpp
@@ -1247,30 +1222,3 @@ index 677e4c9..173f771 100644
     std::thread m_present_event_thread;
     std::mutex m_thread_status_lock;
     std::condition_variable m_thread_status_cond;
-diff --git a/wsi/x11/wayland_bypass.cpp b/wsi/x11/wayland_bypass.cpp
-index 6afa1bd..c35270b 100644
---- a/wsi/x11/wayland_bypass.cpp
-+++ b/wsi/x11/wayland_bypass.cpp
-@@ -180,8 +180,9 @@ void wayland_bypass::handle_registry_global(uint32_t name, const char *interface
- {
-    if (strcmp(interface, "wl_compositor") == 0)
-    {
-+      uint32_t bind_ver = version < 4 ? version : 4;
-       m_wl_compositor = static_cast<struct wl_compositor *>(
--         wl_registry_bind(m_wl_registry, name, &wl_compositor_interface, 4));
-+         wl_registry_bind(m_wl_registry, name, &wl_compositor_interface, bind_ver));
-    }
-    else if (strcmp(interface, "xdg_wm_base") == 0)
-    {
-@@ -397,7 +398,10 @@ VkResult wayland_bypass::present_image(x11_image_data *image_data)
-    }
- 
-    wl_surface_attach(m_wl_surface, buffer, 0, 0);
--   wl_surface_damage_buffer(m_wl_surface, 0, 0, INT32_MAX, INT32_MAX);
-+   if (wl_proxy_get_version(reinterpret_cast<struct wl_proxy *>(m_wl_surface)) >= WL_SURFACE_DAMAGE_BUFFER_SINCE_VERSION)
-+      wl_surface_damage_buffer(m_wl_surface, 0, 0, INT32_MAX, INT32_MAX);
-+   else
-+      wl_surface_damage(m_wl_surface, 0, 0, INT32_MAX, INT32_MAX);
-    wl_surface_commit(m_wl_surface);
- 
-    int ret = wl_display_flush(m_wl_display);

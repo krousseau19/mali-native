@@ -17,17 +17,13 @@ ChromeOS's `libmali` only exposes `VK_EXT_headless_surface` (no Wayland/X11 swap
 
 ## Patches (applied in this order by `build.sh`)
 1. **`chromeos-exo-wl-compositor-v3.patch`**
-   - exo only offers `wl_compositor` v3: bind `min(version, 4)` and use `wl_surface_damage`
-     instead of `damage_buffer` below v4 ("invalid version for global wl_compositor").
    - Release build without `-Werror` (GCC 16 + recent Vulkan headers).
-   - Wayland anti-freeze: `minImageCount` 3 (exo holds scanout buffers), a real monotonic
+   - Wayland anti-freeze: `minImageCount` 3 (exo holds scanout buffers) and a monotonic
      100 ms deadline in `wait_next_frame_event()` (input events no longer reset the timeout).
-   - ARGB/ABGR presented as XRGB/XBGR on Wayland (no transparent windows; `WSI_ALLOW_TRANSPARENT=1`).
-   - Full `VK_KHR_swapchain_mutable_format` (fixes Zink "SRGB framebuffer unsupported" white
-     screens/freezes with Unity and DX11-via-WineD3D games).
-   - X11 SHM presenter: private XCB connection, put-image + flush **before** FIFO pacing,
-     drift-free `sleep_until` pacing only in FIFO, single-threaded `memcpy` copy, lock released
-     during present; quiet log level by default.
+   - ARGB/ABGR presented as XRGB/XBGR on Wayland (`WSI_ALLOW_TRANSPARENT=1` restores alpha).
+   - Full `VK_KHR_swapchain_mutable_format` (needed by Zink/WineD3D for SRGB framebuffers).
+   - X11 SHM presenter: private XCB connection, put-image + flush before FIFO pacing,
+     drift-free `sleep_until` pacing in FIFO, single-threaded `memcpy`, quiet logs by default.
 2. **`chromeos-exo-mailbox.patch`** — real MAILBOX on exo. Committing every frame made exo
    promote the window to a hardware overlay and hold each buffer until vblank, capping
    MAILBOX at 60 FPS. Now at most one commit per exo frame callback (newer frames replace the
