@@ -25,7 +25,6 @@ export MESA_LOADER_DRIVER_OVERRIDE=zink
 export LIBGL_ALWAYS_SOFTWARE=1
 export LIBGL_KOPPER_DISABLE=1
 export MALI_ZINK_KOPPER_WAYLAND=1
-export WSI_NO_WAYLAND_BYPASS=1
 export MESA_GL_VERSION_OVERRIDE=4.5
 export MESA_GLSL_VERSION_OVERRIDE=450
 # Hide unstable libmali r51p0 extensions (host_image_copy, vertex_input_dynamic_state,

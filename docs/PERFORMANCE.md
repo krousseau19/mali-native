@@ -22,9 +22,6 @@ read of that memory.
 | `mali-dxvk` decompresses BC textures (`BC_TRANSCODE=0`), `mali-vkd3d` transcodes to ETC2 | decompressing is several times faster to load, transcoding uses ~4x less memory | `MALI_COMPAT_BC_TRANSCODE=0/1` |
 
 ## Tried and rejected
-- **DRI3 zero-copy for X11 games** (Xwayland glamor on Zink/libmali plus a layer emulating
-  dma-buf export): no CPU copy, but frame rollbacks in some games (the dma-bufs carry no
-  implicit fences). Removed; games use the SHM copy above.
 - **Two X11 Presents in flight in the SHM presenter**: no difference (`wsi/tests/pacing_test`,
   run-tests `shm-pacing`); the swapchain's presentation thread already decouples the app from
   the X11 Present, and Xwayland on exo completes at vblank.

@@ -22,7 +22,6 @@ WRAPPER_LIB="${MALI_WRAPPER_LIB:-/usr/local/lib/mali-native/mali-wrapper-common.
 # Keep VTEST_SOCKET_NAME: winex11/explorer still uses virpipe GL from test_steam_mali.sh.
 # PROTON_USE_WINED3D would replace DXVK by WineD3D (that is mali-proton).
 unset PROTON_USE_WINED3D
-export WSI_NO_WAYLAND_BYPASS="${WSI_NO_WAYLAND_BYPASS:-1}"
 
 # DXVK needs dynamic rendering & co: never hide extensions as for Zink.
 export MALI_COMPAT_ZINK_SAFE=0

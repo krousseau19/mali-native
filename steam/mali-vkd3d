@@ -20,7 +20,6 @@ WRAPPER_LIB="${MALI_WRAPPER_LIB:-/usr/local/lib/mali-native/mali-wrapper-common.
 # Keep VTEST_SOCKET_NAME: winex11/explorer still uses virpipe GL from test_steam_mali.sh.
 unset PROTON_USE_WINED3D
 unset PROTON_NO_D3D12
-export WSI_NO_WAYLAND_BYPASS="${WSI_NO_WAYLAND_BYPASS:-1}"
 
 # Do NOT enable MALI_COMPAT_ZINK_SAFE here: it hides VK_KHR_dynamic_rendering,
 # VK_EXT_dynamic_rendering_unused_attachments and VK_KHR_maintenance6, which are

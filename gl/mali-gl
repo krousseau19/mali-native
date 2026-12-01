@@ -2,7 +2,7 @@
 # Run an OpenGL / OpenGL ES application natively on ChromeOS's proprietary
 # Mali GPU via Mesa Zink -> Mali Vulkan (/dev/mali0), while keeping virgl/Venus
 # as the system default.
-# - Wayland EGL apps use Kopper zero-copy DMA-BUF directly on ChromeOS exo.
+# - Wayland EGL apps use Kopper DMA-BUF directly on ChromeOS exo.
 # - X11 EGL / GLX apps use Zink over MIT-SHM; if the current Xwayland lacks GLX
 #   (Chard's default sommelier -X --glamor), a persistent GLX-capable Xwayland
 #   is started for the session and reused across calls.
@@ -44,7 +44,8 @@ start_glx_xwayland() {
             sommelier -X --display=/run/chrome/wayland-0 --noop-driver \
                 --fullscreen-mode=plain --direct-scale --stable-scaling \
                 --enable-xshape --allow-xwayland-emulate-screen-pos-size \
-                --only-client-can-exit-fullscreen --frame-color=#202020 \
+                --only-client-can-exit-fullscreen --application-id=org.chromium.arc.session.1 \
+                --frame-color=#202020 \
                 --enable-linux-dmabuf \
                 --xwayland-path=/usr/bin/Xwayland --xwayland-gl-driver-path=/usr/lib/dri \
                 -- sh -c 'printf "%s\n" "$DISPLAY" > "$1.tmp" && mv "$1.tmp" "$1"; exec tail -f /dev/null' \
@@ -126,14 +127,12 @@ fi
 # On ChromeOS exo (zwp_linux_dmabuf_v1 v3 without wl_drm / v4 feedback),
 # setting LIBGL_ALWAYS_SOFTWARE=1 + MESA_LOADER_DRIVER_OVERRIDE=zink tells
 # Mesa EGL's platform_wayland to enter dri2_initialize_wayland_swrast with
-# Options.Zink=true -> enables Kopper (VK_KHR_wayland_surface zero-copy DMA-BUF)
+# Options.Zink=true -> enables Kopper (VK_KHR_wayland_surface DMA-BUF)
 # instead of broken wl_shm swrast. MALI_ZINK_KOPPER_WAYLAND=1 lets
 # VK_LAYER_mali_compat pass Zink's pdev check while keeping Mali as INTEGRATED_GPU.
 export LIBGL_ALWAYS_SOFTWARE=1
 export MESA_LOADER_DRIVER_OVERRIDE=zink
 export MALI_ZINK_KOPPER_WAYLAND=1
-# X11 EGL/GLX apps need input in their Xwayland window rather than Wayland bypass.
-export WSI_NO_WAYLAND_BYPASS="${WSI_NO_WAYLAND_BYPASS:-1}"
 export ZINK_DEBUG="${ZINK_DEBUG:-quiet}"
 # Firefox's Wayland proxy deadlocks with Vulkan layers when Wayland isn't active.
 export MOZ_DISABLE_WAYLAND_PROXY="${MOZ_DISABLE_WAYLAND_PROXY:-1}"

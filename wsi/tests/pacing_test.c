@@ -6,7 +6,7 @@
  * Measured 2026-11-29: 12-18 ms -> 60 FPS, 14-21 ms -> 56.8 FPS, 8-24 ms -> 60 FPS. The
  * swapchain's presentation thread already queues frames (vkQueuePresent does not wait for the
  * previous X11 Present), so a deeper queue in the SHM presenter changed nothing; only frames
- * longer than 16.7 ms on average lose vblanks. Needs DISPLAY (Xwayland), WSI_NO_WAYLAND_BYPASS=1. */
+ * longer than 16.7 ms on average lose vblanks. Needs DISPLAY (Xwayland). */
 #include <xcb/xcb.h>
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_xcb.h>

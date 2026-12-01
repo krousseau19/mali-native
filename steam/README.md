@@ -13,13 +13,12 @@ if it is missing). `tools/install.sh steam` then installs:
 | `mali-game-guard.sh` | `/usr/local/lib/mali-native/` | memory watchdog + kernel settings, sourced by the wrappers |
 | `mali-mem-profile.sh` | `/usr/local/lib/mali-native/` | memory defaults chosen from the machine's RAM (4/8/16 GB) |
 | `mali-pad-access.sh` | `/usr/local/lib/mali-native/` | controller access for Steam Input, started by `test_steam_mali.sh` |
-| `make-sommelier-gaming.py` | -> `/usr/local/bin/sommelier-gaming` | patched copy of Chard's sommelier (mouse capture) |
 
 Used from Chard as is: `/usr/local/bin/sommelier` (built from [shadowed1/chardonnay](https://github.com/shadowed1/chardonnay))
 and `/usr/local/bubblepatch/bin/bwrap` ([shadowed1/bubblepatch](https://github.com/shadowed1/bubblepatch)).
 
 ## `test_steam_mali.sh`
-Starts Xwayland through `sommelier-gaming` (falls back to `sommelier`) with the gaming options
+Starts Xwayland through Chard's `sommelier` with the gaming options
 of Chard's `chard_sommelier.sh` (`--fullscreen-mode=plain --direct-scale --stable-scaling`,
 `--application-id=org.chromium.arc.session.1` for mouse capture...), then Steam:
 - Vulkan = native Mali for everything Steam starts (`VK_DRIVER_FILES`, layer path); Steam's
@@ -42,13 +41,6 @@ of Chard's `chard_sommelier.sh` (`--fullscreen-mode=plain --direct-scale --stabl
   virtual pad as it appears (Steam recreates it at every game launch). `/dev` is the host's
   devtmpfs: the ACLs are on ChromeOS's nodes and vanish with them (pad removed, reboot).
   The real controller is read by Steam through hidraw, opened up by Chard's `chard_hidraw`.
-
-**sommelier-gaming**: Chard's sommelier sends the window application id
-`org.chromium.arc.session.1` and overwrites it with `org.chromium.guest_os.termina.xprop.*`
-before the first commit; exo then refuses pointer lock. `make-sommelier-gaming.py` retargets
-one branch in `sl_update_application_id()` so the first id is kept. It locates the code by
-symbol (sommelier is not stripped) and refuses to patch an unexpected layout. Also enable
-`chrome://flags/#exo-pointer-lock`.
 
 ## Launch options
 | Game | Option |
@@ -76,7 +68,6 @@ values win over the launch options (`MALI_GAME_ENV_FILE=<file>` picks another fi
   `~/.cache/mali-compat/pipelines-<AppID>.bin` (`MALI_COMPAT_PIPELINE_CACHE=0` disables).
   `MALI_COMPAT_ZINK_SAFE=0` (vkd3d-proton needs dynamic rendering / maintenance6).
   See `../compat-layer/README.md`; each one can be overridden in the launch options.
-- `WSI_NO_WAYLAND_BYPASS=1` (the bypass window gets no input).
 - No `PROTON_LOG` (some DRM layers produce GBs of `+seh` logs);
   `WINEDEBUG=err+all,fixme-all,warn+dxgi`, `VKD3D_DEBUG=warn`.
 - Memory watchdog with kernel settings (below).
@@ -85,7 +76,7 @@ values win over the launch options (`MALI_GAME_ENV_FILE=<file>` picks another fi
 ### `mali-dxvk` (DX9-11)
 Separate script since 2026-11-28 (it used to be a symlink to `mali-vkd3d` and inherited its
 DX12 workarounds). Same base as `mali-vkd3d` (Valve layers / Fossilize removed,
-`FEX_DISKCACHE=0`, `WSI_NO_WAYLAND_BYPASS=1`, `ZINK_SAFE=0`, memory profile + DXVK
+`FEX_DISKCACHE=0`, `ZINK_SAFE=0`, memory profile + DXVK
 `dxgi.maxDeviceMemory`, `MEM_PAD_KB=256`, pipeline cache, memory watchdog with kernel
 settings), with these differences:
 - `MAX_INFLIGHT=0`: DXVK limits its own frames in flight and makes 2-3 submits per frame;

@@ -76,7 +76,7 @@ check() {  # check <name> <expected pattern (grep -E)> <command...>
 check vulkaninfo      'deviceName += Mali'                 $VK vulkaninfo --summary
 check vkcube-wayland  '^done$'                                     sh -c "$VK vkcube --wsi wayland --c 120 && echo done"
 check vkcube-xcb      '^done$'                                     sh -c "$VK vkcube --wsi xcb --c 120 && echo done"
-check vkcube-xcb-shm  'SHM images in cached memory'                sh -c "$VK WSI_NO_WAYLAND_BYPASS=1 VULKAN_WSI_DEBUG_LEVEL=3 vkcube --wsi xcb --c 120"
+check vkcube-xcb-shm  'SHM images in cached memory'                sh -c "$VK VULKAN_WSI_DEBUG_LEVEL=3 vkcube --wsi xcb --c 120"
 if grep -q 'DRIVER=mediatek-drm' /sys/class/drm/renderD*/device/uevent 2>/dev/null; then
 check wsi-mtk-gem     '^done$'                                     sh -c "$VK WSI_ALLOCATOR=mtk_gem vkcube --wsi wayland --c 60 && echo done"
 fi
@@ -84,7 +84,7 @@ check wsi-shm-noalloc '^done$'                                     sh -c "$VK WS
 check wsi-cached-readback 'wrong frames -> OK$'                               $VK "$B/cached_readback_test" 200
 # X11 SHM path (Steam games): frames of 12-18 ms (avg 15) must still give a steady 60 FPS
 if [ $PACING = 1 ]; then
-check shm-pacing      '= (59|60)\.[0-9] FPS'                  $VK WSI_NO_WAYLAND_BYPASS=1 "$B/pacing_test" 600 12 18
+check shm-pacing      '= (59|60)\.[0-9] FPS'                  $VK "$B/pacing_test" 600 12 18
 else
     RES+="SKIP  shm-pacing (optional: pass --with-pacing)\n"
 fi
@@ -107,7 +107,7 @@ RT="${MALI_STEAM_RUNTIME:-$HOME/.local/share/Steam/steamapps/common/SteamLinuxRu
 PVBWRAP=/usr/local/bubblepatch/bin/bwrap
 if [ -x "$RT/_v2-entry-point" ] && [ -x "$PVBWRAP" ]; then
     CT_PACING=":"
-    [ $PACING = 1 ] && CT_PACING="WSI_NO_WAYLAND_BYPASS=1 ./pacing_test 600 12 18 > '$LOG/ct-pacing.out' 2>&1"
+    [ $PACING = 1 ] && CT_PACING="./pacing_test 600 12 18 > '$LOG/ct-pacing.out' 2>&1"
     env PRESSURE_VESSEL_BWRAP=$PVBWRAP DISABLE_VK_LAYER_VALVE_steam_fossilize_1=1 \
         VK_DRIVER_FILES=$ICD VK_ICD_FILENAMES=$ICD VK_ADD_IMPLICIT_LAYER_PATH=$L \
         timeout 300 "$RT/_v2-entry-point" --verb=run -- sh -c "

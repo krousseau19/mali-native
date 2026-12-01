@@ -325,10 +325,10 @@ index a4c88f0..bcb4d4d 100644
     return WSIALLOC_ERROR_NONE;
  }
 diff --git a/wsi/x11/swapchain.cpp b/wsi/x11/swapchain.cpp
-index 35bd788..18a8b99 100644
+index 311a467..8bcf8f2 100644
 --- a/wsi/x11/swapchain.cpp
 +++ b/wsi/x11/swapchain.cpp
-@@ -121,10 +121,19 @@ swapchain::~swapchain()
+@@ -112,10 +112,19 @@ swapchain::~swapchain()
      * for the full 250ms semaphore timeout.  The thread checks
      * m_page_flip_thread_run after waking and will exit cleanly. */
     m_page_flip_thread_run = false;
@@ -349,27 +349,29 @@ index 35bd788..18a8b99 100644
  }
  
  VkResult swapchain::init_platform(VkDevice device, const VkSwapchainCreateInfoKHR *swapchain_create_info,
-@@ -147,8 +156,8 @@ VkResult swapchain::init_platform(VkDevice device, const VkSwapchainCreateInfoKH
-    WSIALLOC_ASSERT_VERSION();
-    if (wsialloc_new(&m_wsi_allocator) != WSIALLOC_ERROR_NONE)
-    {
+@@ -135,12 +144,8 @@ VkResult swapchain::init_platform(VkDevice device, const VkSwapchainCreateInfoKH
+       return VK_ERROR_INITIALIZATION_FAILED;
+    }
+ 
+-   WSIALLOC_ASSERT_VERSION();
+-   if (wsialloc_new(&m_wsi_allocator) != WSIALLOC_ERROR_NONE)
+-   {
 -      WSI_LOG_ERROR("Failed to create wsi allocator.");
 -      return VK_ERROR_INITIALIZATION_FAILED;
-+      WSI_LOG_WARNING("x11 swapchain: no DMA-BUF allocator available, falling back to SHM");
-+      m_wsi_allocator = nullptr;
-    }
+-   }
++   /* X11 swapchains always use MIT-SHM on ChromeOS Xwayland, so no DMA-BUF allocator is needed. */
++   m_wsi_allocator = nullptr;
  
     uint32_t w = swapchain_create_info->imageExtent.width;
-@@ -260,6 +269,12 @@ VkResult swapchain::init_platform(VkDevice device, const VkSwapchainCreateInfoKH
-       }
-    }
+    uint32_t h = swapchain_create_info->imageExtent.height;
+@@ -153,7 +158,9 @@ VkResult swapchain::init_platform(VkDevice device, const VkSwapchainCreateInfoKH
+     * FBO flicker.  Direct Vulkan apps use DRI3 for best performance and
+     * window decorations under Xwayland. */
+    enum class preferred_presenter { AUTO, BYPASS, DRI3, SHM };
+-   preferred_presenter preferred = preferred_presenter::AUTO;
++   /* ChromeOS Xwayland has no DRI3 and Wayland bypass windows receive no input,
++    * so always present via MIT-SHM on X11. */
++   preferred_presenter preferred = preferred_presenter::SHM;
  
-+   /* Zero-copy presenters (bypass / DRI3) require a DMA-BUF allocator. */
-+   if (m_wsi_allocator == nullptr)
-+   {
-+      preferred = preferred_presenter::SHM;
-+   }
-+
-    /* 3. Try the preferred presenter, with fallback chain:
-     *    bypass → DRI3 → SHM
-     *    DRI3 → bypass → SHM */
+    /* 1. Check config file override (process name → presenter). */
+    {

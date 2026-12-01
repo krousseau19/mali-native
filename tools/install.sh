@@ -1,24 +1,24 @@
 #!/bin/sh
 # Installs repository components on the system, only from COMMITTED files
 # (the installed system always matches a commit).
-#   tools/install.sh [--no-test] [--force] vk|wsi|compat-layer|gl|steam|all ...
+#   tools/install.sh [--test] [--force] vk|wsi|compat-layer|gl|steam|all ...
 #   tools/install.sh lmstudio        LM Studio Vulkan runtime + launchers (not part of "all")
 #   tools/install.sh blender         mali-blender launcher; offers to BUILD Blender (1-2 h) if
 #                                    /opt/blender is missing, asks first (not part of "all")
-# --no-test : do not run tools/run-tests.sh --tracked before installing
+# --test    : run tools/run-tests.sh --tracked before installing (--no-test is the default)
 # --force   : install even if the component has uncommitted changes
 set -e
 cd "$(dirname "$0")/.."
-TEST=1; FORCE=0; COMPS=""
+TEST=0; FORCE=0; COMPS=""
 for a in "$@"; do
     case "$a" in
-        --no-test) TEST=0 ;; --force) FORCE=1 ;;
+        --test) TEST=1 ;; --no-test) TEST=0 ;; --force) FORCE=1 ;;
         all) COMPS="$COMPS vk wsi compat-layer gl steam" ;;
         compat-layer|wsi|vk|gl|steam|lmstudio|blender) COMPS="$COMPS $a" ;;
         *) echo "unknown argument: $a"; exit 2 ;;
     esac
 done
-[ -n "$COMPS" ] || { echo "usage: $0 [--no-test] [--force] vk|wsi|compat-layer|gl|steam|lmstudio|blender|all"; exit 2; }
+[ -n "$COMPS" ] || { echo "usage: $0 [--test] [--no-test] [--force] vk|wsi|compat-layer|gl|steam|lmstudio|blender|all"; exit 2; }
 for c in $COMPS; do
     d=$c
     if [ -n "$(git status --porcelain -- "$d")" ] && [ $FORCE = 0 ]; then
@@ -63,12 +63,6 @@ for c in $COMPS; do
             inst 644 steam/mali-game-guard.sh $I/
             inst 644 steam/mali-mem-profile.sh $I/
             inst 644 steam/mali-pad-access.sh $I/
-            # sommelier-gaming = Chard's sommelier with one patched branch (mouse capture)
-            if python3 -I steam/make-sommelier-gaming.py /usr/local/bin/sommelier steam/build/sommelier-gaming; then
-                inst 755 steam/build/sommelier-gaming /usr/local/bin/
-            else
-                echo "  WARNING: sommelier-gaming not built; test_steam_mali.sh falls back to plain sommelier (no pointer lock)"
-            fi
             install -m 755 steam/test_steam_mali.sh "$HOME/test_steam_mali.sh"; echo "  steam/test_steam_mali.sh -> ~/" ;;
         lmstudio)
             sh lmstudio/install.sh ;;

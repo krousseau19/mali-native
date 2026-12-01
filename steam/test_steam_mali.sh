@@ -11,12 +11,6 @@ ln -sfn "$HOME/.local/share/Steam/linux32" "$HOME/.steam/sdk32"
 ln -sfn "$HOME/.local/share/Steam/ubuntu12_64" "$HOME/.steam/bin64"
 ln -sfn "$HOME/.local/share/Steam/ubuntu12_32" "$HOME/.steam/bin32"
 
-# Use sommelier-gaming (keeps --application-id=org.chromium.arc.session.1
-# without overwriting it to org.chromium.guest_os.termina.*, required for
-# ChromeOS Exo native mouse capture / pointer lock).
-SOMMELIER_BIN="/usr/local/bin/sommelier-gaming"
-[ -x "$SOMMELIER_BIN" ] || SOMMELIER_BIN="sommelier"
-
 # Xwayland must not inherit the virgl / Venus settings of the calling shell.
 XWL_ENV=(-u GALLIUM_DRIVER -u MESA_LOADER_DRIVER_OVERRIDE -u SOMMELIER_GLAMOR -u VN_DEBUG)
 
@@ -29,7 +23,7 @@ if [ "${MALI_STEAM_PAD_ACCESS:-1}" = 1 ] && [ -r "$PAD_LIB" ]; then
   nohup sh "$PAD_LIB" --while $$ > /tmp/mali-pad-access.log 2>&1 &
 fi
 
-exec env "${XWL_ENV[@]}" "$SOMMELIER_BIN" \
+exec env "${XWL_ENV[@]}" sommelier \
   -X \
   --display=/run/chrome/wayland-0 \
   --noop-driver \

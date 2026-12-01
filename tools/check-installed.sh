@@ -34,13 +34,4 @@ chk steam/mali-pad-access.sh                    $I/mali-pad-access.sh
 chk steam/test_steam_mali.sh                    "$HOME/test_steam_mali.sh"
 # optional: only checked once installed (tools/install.sh blender)
 [ -e /usr/local/bin/mali-blender ] && chk blender/mali-blender /usr/local/bin/mali-blender
-
-# sommelier-gaming: regenerated from the installed sommelier and compared.
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-if python3 -I steam/make-sommelier-gaming.py /usr/local/bin/sommelier "$T/sg" >/dev/null 2>&1; then
-    chk "$T/sg" /usr/local/bin/sommelier-gaming | sed "s|$T/sg|steam/sommelier-gaming (generated)|"
-    cmp -s "$T/sg" /usr/local/bin/sommelier-gaming || st=1
-else
-    bad "steam: cannot generate sommelier-gaming from /usr/local/bin/sommelier"
-fi
 exit $st

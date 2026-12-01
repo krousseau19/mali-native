@@ -7,9 +7,9 @@ SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 DEST_DIR="/usr/local/lib/mali-native"
 BIN_PATH="/usr/local/bin/mali-vk"
 
-LIBMALI_SRC="$(ls /opt/libmali/libmali.so.* 2>/dev/null | head -n 1 || true)"
+LIBMALI_SRC="$(ls /opt/libmali/libmali.so.* /opt/usr/lib64/libmali.so.[0-9]* 2>/dev/null | head -n 1 || true)"
 if [ -z "$LIBMALI_SRC" ] || [ ! -f "$LIBMALI_SRC" ]; then
-    echo "Error: /opt/libmali/libmali.so.* not found" >&2
+    echo "Error: libmali.so.* not found in /opt/libmali or /opt/usr/lib64" >&2
     exit 1
 fi
 LIBMALI_BASE="$(basename "$LIBMALI_SRC")"

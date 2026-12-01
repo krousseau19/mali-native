@@ -1,6 +1,6 @@
 #!/bin/sh
 # Run a command using ChromeOS's native proprietary Mali Vulkan ICD + WSI layer
-# (Compute / Headless + Wayland / X11 zero-copy DMA-BUF) while keeping
+# (Compute / Headless + Wayland DMA-BUF + X11 SHM) while keeping
 # Virtio-GPU Venus as the system default.
 
 BASE_DIR="/usr/local/lib/mali-native"
