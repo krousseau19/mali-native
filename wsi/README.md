@@ -7,7 +7,7 @@ patches in this directory. It implements `VK_KHR_wayland_surface`, `VK_KHR_xcb_s
 
 ChromeOS's `libmali` only exposes `VK_EXT_headless_surface` (no Wayland/X11 swapchains), and
 `libminigbm` is not a Vulkan WSI layer — neither can replace `wsi/`, which also adds ChromeOS
-`exo` (`wl_compositor` v3) support, MAILBOX throttling, XRGB opacity, and Xwayland MIT-SHM.
+`exo` support, MAILBOX throttling, XRGB opacity, and Xwayland MIT-SHM.
 
 ## Presentation paths
 | App | Path | Notes |
@@ -16,14 +16,15 @@ ChromeOS's `libmali` only exposes `VK_EXT_headless_surface` (no Wayland/X11 swap
 | X11 | MIT-SHM: CPU copy of each frame into the app's Xwayland window | used by all X11 apps and game wrappers |
 
 ## Patches (applied in this order by `build.sh`)
-1. **`chromeos-exo-wl-compositor-v3.patch`**
+1. **`chromeos-exo-wsi.patch`**
    - Release build without `-Werror` (GCC 16 + recent Vulkan headers).
    - Wayland anti-freeze: `minImageCount` 3 (exo holds scanout buffers) and a monotonic
      100 ms deadline in `wait_next_frame_event()` (input events no longer reset the timeout).
    - ARGB/ABGR presented as XRGB/XBGR on Wayland (`WSI_ALLOW_TRANSPARENT=1` restores alpha).
    - Full `VK_KHR_swapchain_mutable_format` (needed by Zink/WineD3D for SRGB framebuffers).
-   - X11 SHM presenter: private XCB connection, put-image + flush before FIFO pacing,
-     drift-free `sleep_until` pacing in FIFO, single-threaded `memcpy`, quiet logs by default.
+   - X11 SHM presenter: private XCB connection, X11 Present for FIFO/vsync (60 Hz hardware
+     vblank) and uncapped `ShmPutImage` for `IMMEDIATE`/`MAILBOX`, single-threaded `memcpy`,
+     quiet logs by default.
 2. **`chromeos-exo-mailbox.patch`** — real MAILBOX on exo. Committing every frame made exo
    promote the window to a hardware overlay and hold each buffer until vblank, capping
    MAILBOX at 60 FPS. Now at most one commit per exo frame callback (newer frames replace the
