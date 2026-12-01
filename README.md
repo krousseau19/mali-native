@@ -163,9 +163,10 @@ Full lists: `compat-layer/README.md`, `wsi/README.md`, `steam/README.md`.
   break other Chard apps; per-process wrappers keep the rest of Chard on virgl/Venus.
 - **Apps failing under `virpipe`**: use `mali-gl <app>` (clears `GALLIUM_DRIVER`,
   `VTEST_SOCKET_NAME`, `EGL_PLATFORM=wayland` and selects Zink), not `mali-vk`.
-- **Mouse capture outside Steam**: native Wayland clients talk directly to `/run/chrome/wayland-0`
-  without `sommelier`, so ChromeOS exo denies pointer lock. Games needing mouse capture under
-  `mali-gl` or `mali-vk` must run on X11 (e.g. `SDL_VIDEODRIVER=x11` or `env -u WAYLAND_DISPLAY`).
+- **Mouse capture**: works both on X11 (via `sommelier -X --application-id=org.chromium.arc.session.1`)
+  and in native Wayland Vulkan/Zink apps (via `zaura_surface` in `wsi/`, disable with
+  `WSI_WAYLAND_AURA_APP_ID=0`). For apps that still fall back to non-Vulkan/non-Zink Wayland
+  without an ARC id, run them on X11 (`SDL_VIDEODRIVER=x11` or `env -u WAYLAND_DISPLAY`).
 - **Flatpak**: `chard_flatpak` is not supported (bubblewrap isolates `/dev/mali0` and
   `/usr/local/lib/mali-native` and sets its own graphics environment).
 

@@ -2,7 +2,8 @@
 # Builds libVkLayer_window_system_integration.so into wsi/build/ (does not install).
 # Source: Sky1-Linux/vulkan-wsi-layer @ ce919e2 + the patches in this directory, in order:
 #   chromeos-exo-wsi.patch, chromeos-exo-mailbox.patch, chromeos-shm-cached.patch,
-#   chromeos-maint1-present-mode-init.patch, chromeos-alloc-fallback.patch
+#   chromeos-maint1-present-mode-init.patch, chromeos-alloc-fallback.patch,
+#   chromeos-exo-wayland-pointerlock.patch
 # Vulkan-Headers v1.4.304: cloned to ~/src if missing (tools/lib.sh, VULKAN_HEADERS=...).
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -17,7 +18,7 @@ fi
 cd "$SRC"
 git checkout -q -f "$REV"
 git clean -q -fdx -e build
-for p in chromeos-exo-wsi.patch chromeos-exo-mailbox.patch chromeos-shm-cached.patch chromeos-maint1-present-mode-init.patch chromeos-alloc-fallback.patch; do
+for p in chromeos-exo-wsi.patch chromeos-exo-mailbox.patch chromeos-shm-cached.patch chromeos-maint1-present-mode-init.patch chromeos-alloc-fallback.patch chromeos-exo-wayland-pointerlock.patch; do
     git apply "$HERE/$p"
 done
 # -ffile-prefix-map: no build path in the binary (log messages embed __FILE__) -> reproducible

@@ -1,0 +1,122 @@
+diff --git a/wsi/wayland/surface.cpp b/wsi/wayland/surface.cpp
+index 9f201c7..2f5cda6 100644
+--- a/wsi/wayland/surface.cpp
++++ b/wsi/wayland/surface.cpp
+@@ -27,6 +27,7 @@
+  */
+ 
+ #include <chrono>
++#include <cstdlib>
+ #include "surface.hpp"
+ #include "swapchain.hpp"
+ #include "surface_properties.hpp"
+@@ -47,6 +48,43 @@ struct formats_vector
+ 
+ namespace
+ {
++/* Minimal ChromeOS zaura_shell / zaura_surface v5 descriptors for setting the ARC
++ * application id on native Wayland surfaces (required by exo for pointer lock). */
++const char *get_wayland_aura_app_id()
++{
++   const char *env = std::getenv("WSI_WAYLAND_AURA_APP_ID");
++   if (env != nullptr)
++   {
++      return (env[0] == '\0' || (env[0] == '0' && env[1] == '\0')) ? nullptr : env;
++   }
++   return "org.chromium.arc.session.1";
++}
++
++extern const struct wl_interface mali_zaura_surface_interface;
++
++const struct wl_interface *mali_zaura_types_null[] = { nullptr, nullptr, nullptr };
++const struct wl_interface *mali_get_aura_surface_types[] = { &mali_zaura_surface_interface, &wl_surface_interface };
++
++const struct wl_message mali_zaura_shell_requests[] = {
++   { "get_aura_surface", "no", mali_get_aura_surface_types },
++};
++
++const struct wl_interface mali_zaura_shell_interface = {
++   "zaura_shell", 5, 1, mali_zaura_shell_requests, 0, nullptr,
++};
++
++const struct wl_message mali_zaura_surface_requests[] = {
++   { "set_frame", "u", mali_zaura_types_null },
++   { "set_parent", "2?oii", mali_zaura_types_null },
++   { "set_frame_colors", "3uu", mali_zaura_types_null },
++   { "set_startup_id", "4?s", mali_zaura_types_null },
++   { "set_application_id", "5?s", mali_zaura_types_null },
++};
++
++const struct wl_interface mali_zaura_surface_interface = {
++   "zaura_surface", 5, 5, mali_zaura_surface_requests, 0, nullptr,
++};
++
+ /* Handler for format event of the zwp_linux_dmabuf_v1 interface. */
+ VWL_CAPI_CALL(void)
+ zwp_linux_dmabuf_v1_format_impl(void *data, struct zwp_linux_dmabuf_v1 *dma_buf, uint32_t drm_format) VWL_API_POST
+@@ -188,6 +226,11 @@ surface_registry_handler(void *data, struct wl_registry *wl_registry, uint32_t n
+ 
+       wsi_surface->presentation_time_interface.reset(wp_presentation_obj);
+    }
++   else if (!strcmp(interface, "zaura_shell") && version >= 5 && get_wayland_aura_app_id() != nullptr)
++   {
++      wsi_surface->aura_shell = reinterpret_cast<struct wl_proxy *>(
++         wl_registry_bind(wl_registry, name, &mali_zaura_shell_interface, 5));
++   }
+ }
+ 
+ bool surface::init()
+@@ -253,6 +296,21 @@ bool surface::init()
+       surface_sync_interface.reset(surface_sync_obj);
+    }
+ 
++   if (const char *app_id = get_wayland_aura_app_id())
++   {
++      if (aura_shell != nullptr)
++      {
++         aura_surface = wl_proxy_marshal_flags(aura_shell, 0 /* get_aura_surface */, &mali_zaura_surface_interface,
++                                               wl_proxy_get_version(aura_shell), 0, nullptr, wayland_surface);
++         if (aura_surface != nullptr)
++         {
++            wl_proxy_marshal_flags(aura_surface, 4 /* set_application_id */, nullptr,
++                                   wl_proxy_get_version(aura_surface), 0, app_id);
++            WSI_LOG_INFO("wayland surface: set zaura_surface application_id=%s", app_id);
++         }
++      }
++   }
++
+    VkResult vk_res = get_supported_formats_and_modifiers(wayland_display, surface_queue.get(), dmabuf_interface.get(),
+                                                          supported_formats);
+    if (vk_res != VK_SUCCESS)
+@@ -279,6 +337,16 @@ util::unique_ptr<surface> surface::make_surface(const util::allocator &allocator
+ 
+ surface::~surface()
+ {
++   if (aura_surface != nullptr)
++   {
++      wl_proxy_destroy(aura_surface);
++      aura_surface = nullptr;
++   }
++   if (aura_shell != nullptr)
++   {
++      wl_proxy_destroy(aura_shell);
++      aura_shell = nullptr;
++   }
+ }
+ 
+ wsi::surface_properties &surface::get_properties()
+diff --git a/wsi/wayland/surface.hpp b/wsi/wayland/surface.hpp
+index f060f00..b85cc90 100644
+--- a/wsi/wayland/surface.hpp
++++ b/wsi/wayland/surface.hpp
+@@ -177,6 +177,10 @@ private:
+    /** Container for the wp_presentation interface binding */
+    wayland_owner<wp_presentation> presentation_time_interface;
+ 
++   /** Optional ChromeOS zaura_shell / zaura_surface for native Wayland pointer lock */
++   struct wl_proxy *aura_shell{ nullptr };
++   struct wl_proxy *aura_surface{ nullptr };
++
+    /**
+     * Container for a callback object for the latest frame done event.
+     *

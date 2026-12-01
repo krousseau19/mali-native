@@ -43,6 +43,13 @@ ChromeOS's `libmali` only exposes `VK_EXT_headless_surface` (no Wayland/X11 swap
    bypass or DRI3); guards `m_page_flip_semaphore.post()` with `m_thread_sem_defined` in
    `x11::swapchain::~swapchain()` (fixes glibc `tpp.c:83` core dump on early init failure)
    and frees `m_wsi_allocator`.
+6. **`chromeos-exo-wayland-pointerlock.patch`** — native Wayland pointer lock on exo: binds
+   ChromeOS `zaura_shell` (v5) in `wsi/wayland/surface.cpp` and calls
+   `zaura_surface.set_application_id("org.chromium.arc.session.1")` on
+   `vkCreateWaylandSurfaceKHR` (exo denies pointer lock without an ARC application id). Done
+   directly in `wsi/` instead of routing Wayland apps through `sommelier`'s Wayland proxy
+   (without `-X`), because `sommelier`'s Wayland proxy distorts/breaks native Wayland clients
+   on ChromeOS. Disabled with `WSI_WAYLAND_AURA_APP_ID=0`.
 
 ## Environment variables
 | Variable | Effect |
@@ -53,6 +60,7 @@ ChromeOS's `libmali` only exposes `VK_EXT_headless_surface` (no Wayland/X11 swap
 | `WSI_SHM_VSYNC`, `WSI_SHM_NO_PRESENT` | SHM presenter pacing / Present extension tweaks |
 | `WSI_WAYLAND_LEGACY_MAILBOX=1` | commit every frame (old MAILBOX) |
 | `WSI_WAYLAND_MAILBOX_IMAGES=N` | minimum MAILBOX images (2..16, default 6) |
+| `WSI_WAYLAND_AURA_APP_ID` | ARC app id set via `zaura_surface` on Wayland (default `org.chromium.arc.session.1`; `0` disables) |
 | `WSI_ALLOW_TRANSPARENT=1` | keep alpha in Wayland/SHM presentation |
 | `WSI_PROF=1` | per-second counters on stderr (presents, commits, frame callbacks...) |
 | `VULKAN_WSI_DEBUG_LEVEL=0..3` | layer log level (0 by default) |
