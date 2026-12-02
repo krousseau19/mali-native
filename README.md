@@ -228,6 +228,8 @@ settings changed by `mali-vkd3d` during a game are restored when it exits.
   whole environment this project runs in. In particular, reused or built upon here:
   - the sommelier options of `steam/test_steam_mali.sh` come from Chard's `chard_sommelier.sh`
     (mouse capture through `--application-id=org.chromium.arc.session.1`, credited there to Days);
+  - `wsi/chromeos-exo-wayland-pointerlock.patch` (marshalling `zaura_surface.set_application_id`
+    directly on native Wayland surfaces for pointer lock) is based on Days' suggestion;
   - Steam ARM64 and [shadowed1/bubblepatch](https://github.com/shadowed1/bubblepatch)
     (the bwrap used by pressure-vessel) are installed by Chard's installer;
     `steam/INSTALL-steam.md` repeats those steps from Chard's `Arch/chariot.sh`.

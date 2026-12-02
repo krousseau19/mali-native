@@ -43,8 +43,8 @@ ChromeOS's `libmali` only exposes `VK_EXT_headless_surface` (no Wayland/X11 swap
    bypass or DRI3); guards `m_page_flip_semaphore.post()` with `m_thread_sem_defined` in
    `x11::swapchain::~swapchain()` (fixes glibc `tpp.c:83` core dump on early init failure)
    and frees `m_wsi_allocator`.
-6. **`chromeos-exo-wayland-pointerlock.patch`** — native Wayland pointer lock on exo: binds
-   ChromeOS `zaura_shell` (v5) in `wsi/wayland/surface.cpp` and calls
+6. **`chromeos-exo-wayland-pointerlock.patch`** — native Wayland pointer lock on exo (idea by
+   Days): binds ChromeOS `zaura_shell` (v5) in `wsi/wayland/surface.cpp` and calls
    `zaura_surface.set_application_id("org.chromium.arc.session.1")` on
    `vkCreateWaylandSurfaceKHR` (exo denies pointer lock without an ARC application id). Done
    directly in `wsi/` instead of routing Wayland apps through `sommelier`'s Wayland proxy
