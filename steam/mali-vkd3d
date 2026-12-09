@@ -24,9 +24,10 @@ unset PROTON_NO_D3D12
 # Do NOT enable MALI_COMPAT_ZINK_SAFE: vkd3d-proton requires dynamic rendering and maintenance6.
 export MALI_COMPAT_ZINK_SAFE=0
 export MALI_COMPAT_MAX_INFLIGHT="${MALI_COMPAT_MAX_INFLIGHT:-3}"
-# Required by vkd3d-proton (libmali lacks 1B texel alignment and robustness2).
+# Required by vkd3d-proton (libmali lacks 1B texel alignment, robustness2, and HOST_CACHED|HOST_COHERENT).
 export MALI_COMPAT_FAKE_TEXEL_ALIGN=1
 export MALI_COMPAT_FAKE_ROBUSTNESS2=1
+export MALI_COMPAT_FAKE_CACHED_COHERENT="${MALI_COMPAT_FAKE_CACHED_COHERENT:-1}"
 # Emulate BC1..BC7 textures (transcoded to ETC2/EAC by default for ~4x less texture RAM).
 export MALI_COMPAT_EMULATE_BC=1
 export MALI_COMPAT_BC_TRANSCODE="${MALI_COMPAT_BC_TRANSCODE:-1}"

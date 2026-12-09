@@ -1833,6 +1833,49 @@ static void heap_cap_apply(VkPhysicalDeviceMemoryProperties *p)
             p->memoryHeaps[i].size = cap;
 }
 
+/* ---- MALI_COMPAT_FAKE_CACHED_COHERENT: advertise HOST_CACHED on HOST_COHERENT ----
+ * libmali exposes HOST_VISIBLE|HOST_COHERENT (type 0, uncached) and
+ * HOST_VISIBLE|HOST_CACHED (type 1, non-coherent), with no type combining both.
+ * vkd3d-proton >= 3.2 (commit 92897161) requires HOST_COHERENT|HOST_CACHED for
+ * READBACK/WRITE_BACK heaps, and vkd3d_suballocate_memory() omits HOST_CACHED
+ * from optional_flags, producing a 0 type_mask -> E_OUTOFMEMORY.
+ * Marking the truly coherent type as also HOST_CACHED is functionally safe
+ * (coherent uncached memory never returns stale data; readbacks are just slower). */
+static int fake_cached_coherent_enabled(void)
+{
+    static int v = -1;
+    if (v == -1) {
+        const char *e = getenv("MALI_COMPAT_FAKE_CACHED_COHERENT");
+        v = (e && atoi(e) != 0) ? 1 : 0;
+        if (v)
+            fprintf(stderr, "mali-compat: advertising HOST_CACHED on HOST_COHERENT memory type\n");
+    }
+    return v;
+}
+
+static void mem_props_apply(VkPhysicalDeviceMemoryProperties *p)
+{
+    heap_cap_apply(p);
+    if (!fake_cached_coherent_enabled())
+        return;
+    const VkMemoryPropertyFlags want =
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+        VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+    for (uint32_t i = 0; i < p->memoryTypeCount; i++)
+        if ((p->memoryTypes[i].propertyFlags & want) == want)
+            return;
+    const VkMemoryPropertyFlags coh =
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    for (uint32_t i = 0; i < p->memoryTypeCount; i++) {
+        if ((p->memoryTypes[i].propertyFlags & coh) == coh) {
+            p->memoryTypes[i].propertyFlags |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+            break;
+        }
+    }
+}
+
 static VKAPI_ATTR void VKAPI_CALL compat_vkGetPhysicalDeviceMemoryProperties(
     VkPhysicalDevice pd, VkPhysicalDeviceMemoryProperties *p)
 {
@@ -1842,7 +1885,7 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkGetPhysicalDeviceMemoryProperties(
     PFN_vkGetPhysicalDeviceMemoryProperties next =
         (PFN_vkGetPhysicalDeviceMemoryProperties)ie->next_gipa(ie->instance, "vkGetPhysicalDeviceMemoryProperties");
     next(pd, p);
-    heap_cap_apply(p);
+    mem_props_apply(p);
 }
 
 static VKAPI_ATTR void VKAPI_CALL compat_vkGetPhysicalDeviceMemoryProperties2(
@@ -1856,7 +1899,7 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkGetPhysicalDeviceMemoryProperties2(
     if (!next)
         next = (PFN_vkGetPhysicalDeviceMemoryProperties2)ie->next_gipa(ie->instance, "vkGetPhysicalDeviceMemoryProperties2KHR");
     next(pd, p);
-    heap_cap_apply(&p->memoryProperties);
+    mem_props_apply(&p->memoryProperties);
     /* NOTE: do NOT walk p->pNext: vulkan-wsi-layer passes an uninitialized
      * pNext here (libmali ignores it). libmali has no VK_EXT_memory_budget
      * anyway, so there is no budget struct to cap. */
@@ -1864,7 +1907,7 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkGetPhysicalDeviceMemoryProperties2(
 
 static PFN_vkVoidFunction bc_emu_physdev_proc(const char *pName)
 {
-    if (heap_cap_bytes()) {
+    if (heap_cap_bytes() || fake_cached_coherent_enabled()) {
         if (strcmp(pName, "vkGetPhysicalDeviceMemoryProperties") == 0)
             return (PFN_vkVoidFunction)compat_vkGetPhysicalDeviceMemoryProperties;
         if (strcmp(pName, "vkGetPhysicalDeviceMemoryProperties2") == 0 ||
