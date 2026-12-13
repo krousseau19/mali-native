@@ -28,7 +28,7 @@ int main(void){
   VkCommandPoolCreateInfo cpi={.sType=VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT};VkCommandPool pool;CK(vkCreateCommandPool(dev,&cpi,0,&pool));
   VkCommandBufferAllocateInfo cai={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,.commandPool=pool,.commandBufferCount=1};VkCommandBuffer cb;CK(vkAllocateCommandBuffers(dev,&cai,&cb));
   F fs[]={{VK_FORMAT_BC1_RGBA_UNORM_BLOCK,"BC1",8,4,1,0},{VK_FORMAT_BC3_SRGB_BLOCK,"BC3_SRGB",16,4,3,0},{VK_FORMAT_BC4_SNORM_BLOCK,"BC4_SNORM",8,1,4,1},
-          {VK_FORMAT_BC5_UNORM_BLOCK,"BC5",16,2,5,0},{VK_FORMAT_BC6H_UFLOAT_BLOCK,"BC6H",16,8,6,0},{VK_FORMAT_BC7_UNORM_BLOCK,"BC7",16,4,7,0}};
+          {VK_FORMAT_BC5_UNORM_BLOCK,"BC5",16,2,5,0},{VK_FORMAT_BC6H_UFLOAT_BLOCK,"BC6H_U",16,8,6,0},{VK_FORMAT_BC6H_SFLOAT_BLOCK,"BC6H_S",16,8,6,1},{VK_FORMAT_BC7_UNORM_BLOCK,"BC7",16,4,7,0}};
   int fails=0;
   for(unsigned fi=0;fi<sizeof fs/sizeof*fs;fi++){F*f=&fs[fi];
     VkFormatProperties fp;vkGetPhysicalDeviceFormatProperties(pd,f->f,&fp);
@@ -64,7 +64,7 @@ int main(void){
     for(uint32_t l=0;l<L;l++)for(uint32_t by=0;by<(H_+3)/4;by++)for(uint32_t bx=0;bx<(W_+3)/4;bx++){
       const uint8_t*blk=sp+OFF+l*slice+by*bpr*f->bb+bx*f->bb;int pitch=4*f->tb;
       switch(f->kind){case 1:bcdec_bc1(blk,t8,pitch);break;case 3:bcdec_bc3(blk,t8,pitch);break;case 4:bcdec_bc4(blk,t8,pitch,1);break;case 5:bcdec_bc5(blk,t8,pitch,0);break;case 7:bcdec_bc7(blk,t8,pitch);break;
-        case 6:{bcdec_bc6h_half(blk,t6,12,0);uint16_t*o=(uint16_t*)t8;for(int t=0;t<16;t++){o[t*4]=t6[t*3];o[t*4+1]=t6[t*3+1];o[t*4+2]=t6[t*3+2];o[t*4+3]=0x3C00;}}break;}
+        case 6:{bcdec_bc6h_half(blk,t6,12,f->sgn);uint16_t*o=(uint16_t*)t8;for(int t=0;t<16;t++){o[t*4]=t6[t*3];o[t*4+1]=t6[t*3+1];o[t*4+2]=t6[t*3+2];o[t*4+3]=0x3C00;}}break;}
       for(int yy=0;yy<4;yy++)for(int xx=0;xx<4;xx++){uint32_t x=bx*4+xx,y=by*4+yy;if(x>=W_||y>=H_)continue;tot++;
         if(memcmp(rp+((size_t)l*H_*W_+(size_t)y*W_+x)*f->tb,t8+(yy*4+xx)*f->tb,f->tb))bad++;}}
     printf("%-10s features=0x%04x  %zu/%zu texels mismatched  -> %s\n",f->n,fp.optimalTilingFeatures,bad,tot,bad?"FAIL":"OK");

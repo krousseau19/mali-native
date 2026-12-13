@@ -54,14 +54,15 @@ around driver crashes observed on the Mali-G925. Inspired by Sky1-Linux's
 ### BC texture emulation (`MALI_COMPAT_EMULATE_BC=1`)
 Mali has no BCn (`textureCompressionBC = false`), which DXVK and DX12 games require.
 - The layer reports BC1..BC7 and creates the images in another format.
-  - **`MALI_COMPAT_BC_GPU_DECODE=1`** (default when `BC_TRANSCODE=0`): `vkCmdCopyBufferToImage(2)`
-    and non-BC → BC `vkCmdCopyImage(2)` for BC1–BC5 and BC7 dispatch a bit-exact Mali compute
-    shader (`bc_decode.comp`, via `VK_KHR_push_descriptor`) into a 256B-aligned staging slice and
-    copy to the image, preserving AFBC (no `STORAGE_BIT` added to images) and any bound compute
-    state. Works on `DEVICE_LOCAL` source buffers with 0 ms CPU stall in `vkQueueSubmit`.
-    `MALI_COMPAT_BC_GPU_DECODE=0` falls back to CPU decode (`bcdec.h`, compiled with `-fsigned-char`
-    so `BC4_SNORM`/`BC5_SNORM` sign-extend properly on ARM64); BC6H and command buffers that
-    already used compute push descriptors also fall back to CPU decode automatically.
+  - **`MALI_COMPAT_BC_GPU_DECODE=1`** (default for every uncompressed BC target: all BC1–BC7
+    when `BC_TRANSCODE=0`, plus `BC4_SNORM`/`BC5_SNORM`/`BC6H` when `BC_TRANSCODE=1`):
+    `vkCmdCopyBufferToImage(2)` and non-BC → BC `vkCmdCopyImage(2)` dispatch a bit-exact Mali
+    compute shader (`bc_decode.comp`, via `VK_KHR_push_descriptor`) into a 256B-aligned staging
+    slice and copy to the image, preserving AFBC (no `STORAGE_BIT` added to images) and any
+    bound compute state. Works on `DEVICE_LOCAL` source buffers with 0 ms CPU stall in
+    `vkQueueSubmit`. `MALI_COMPAT_BC_GPU_DECODE=0` falls back to CPU decode (`bcdec.h`, compiled
+    with `-fsigned-char` so `BC4_SNORM`/`BC5_SNORM` sign-extend properly on ARM64); command
+    buffers that already used compute push descriptors also fall back to CPU decode automatically.
   - Otherwise (`BC_TRANSCODE=1` or CPU fallback): `vkCmdCopyBufferToImage` is redirected to a
     layer staging buffer filled at `vkQueueSubmit` by decoding/transcoding the source on the CPU
     (unified memory: upload buffers are readable). Decoder: `bcdec.h`.
@@ -123,7 +124,7 @@ tools/run-tests.sh           # uses build/ if present
 `tools/lib.sh`) into a static archive and links the C layer with static libstdc++. Also
 needed: bcdec (`80859ed`, cloned the same way) and the `xxhash` package (header only). Files: `mali_compat_layer.c` (main; includes the others),
 `bc_emu.inc.c` (BC emulation, memory accounting / heap cap / tail padding),
-`bc_gpu.inc.c` + `bc_decode.comp` (GPU compute BC1–BC5/BC7 decoder),
+`bc_gpu.inc.c` + `bc_decode.comp` (GPU compute BC1–BC7 decoder),
 `bc_cache.inc.c` (disk cache of transcoded textures, xxHash), `u64map.inc.c`
 (hash map), `noatt.inc.c` (attachment-less pass clamp), `fault.inc.c` (GPU fault report),
 `clip_emu.inc.c` (ClipDistance rewrite), `stall.inc.c` (stall diagnostics), `etc_wrap.cpp`

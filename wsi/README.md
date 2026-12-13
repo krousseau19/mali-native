@@ -55,6 +55,9 @@ ChromeOS's `libmali` only exposes `VK_EXT_headless_surface` (no Wayland/X11 swap
    mutex + condition variable signaled on presentation completion or swapchain error/teardown.
    Enables `vkd3d-proton`'s low-latency frame pacing (`Ensure maximum latency of N frames with
    KHR_present_wait`). Test: `wsi/tests/present_wait_test.c`.
+8. **`chromeos-maint1-khr-alias.patch`** — exposes the ratified `VK_KHR_surface_maintenance1`
+   and `VK_KHR_swapchain_maintenance1` (`vkReleaseSwapchainImagesKHR`) promotions alongside the
+   existing `EXT` extensions (identical structs and `sType` values in the Vulkan specification).
 
 ## Environment variables
 | Variable | Effect |

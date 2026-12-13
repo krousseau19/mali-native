@@ -36,7 +36,7 @@ static int emu_bc_enabled(void)
         g_emu_bc = env_flag("MALI_COMPAT_EMULATE_BC", 0);
         if (g_emu_bc) {
             if (!bc_transcode_enabled() && bc_gpu_enabled())
-                fprintf(stderr, "mali-compat: BCn texture emulation ENABLED (GPU compute BC1-BC5/BC7, CPU fallback)\n");
+                fprintf(stderr, "mali-compat: BCn texture emulation ENABLED (GPU compute BC1-BC7, CPU fallback)\n");
             else
                 fprintf(stderr, "mali-compat: BCn texture emulation ENABLED (CPU decode at submit)\n");
         }

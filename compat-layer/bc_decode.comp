@@ -1,7 +1,8 @@
 #version 450
 /*
  * Bit-exact GPU compute decoder for BC1, BC2, BC3, BC4 (UNORM/SNORM),
- * BC5 (UNORM/SNORM), and BC7 matching bcdec (BCDEC_BC4BC5_PRECISE).
+ * BC5 (UNORM/SNORM), BC6H (UFLOAT/SFLOAT), and BC7 matching bcdec
+ * (BCDEC_BC4BC5_PRECISE).
  *
  * One invocation decodes one 4x4 block (bx, by, slice) from SrcBuf into DstBuf.
  * DstBuf row pitch is always pc.bw * 4 texels (a multiple of 4 texels) so every
@@ -21,7 +22,7 @@ layout(push_constant) uniform PC {
     uint src_bpr;       /* source blocks per row = (row_len + 3) / 4 */
     uint src_rows;      /* source block rows per slice = (img_height + 3) / 4 */
     uint height;        /* image extent.height (texels) */
-    uint mode_flags;    /* bits 0..3: kind (1,2,3,4,5,7); bit 4: is_signed */
+    uint mode_flags;    /* bits 0..3: kind (1..7); bit 4: is_signed */
 } pc;
 
 uint load_u32(uint bo) {
@@ -336,6 +337,403 @@ void decode_bc7_block(uvec4 bs, out uint out_px[16]) {
     }
 }
 
+uint bs_read_r(uvec4 bs, inout uint pos, uint n) {
+    uint bits = bs_read(bs, pos, n);
+    uint res = 0u;
+    for (uint i = 0u; i < n; i++) {
+        res = (res << 1u) | (bits & 1u);
+        bits >>= 1u;
+    }
+    return res;
+}
+
+/* ---- BC6H (UFLOAT / SFLOAT -> R16G16B16A16_SFLOAT) ---- */
+const int BC6H_BITS_W[14]  = int[14](10, 7, 11, 11, 11, 9, 8, 8, 8, 6, 10, 11, 12, 16);
+const int BC6H_BITS_DR[14] = int[14]( 5, 6,  5,  4,  4, 5, 6, 5, 5, 6, 10,  9,  8,  4);
+const int BC6H_BITS_DG[14] = int[14]( 5, 6,  4,  5,  4, 5, 5, 6, 5, 6, 10,  9,  8,  4);
+const int BC6H_BITS_DB[14] = int[14]( 5, 6,  4,  4,  5, 5, 5, 5, 6, 6, 10,  9,  8,  4);
+
+int bc6h_extend_sign(int val, int bits) {
+    return (val << (32 - bits)) >> (32 - bits);
+}
+
+int bc6h_transform_inverse(int val, int a0, int bits, bool is_signed) {
+    val = (val + a0) & ((1 << bits) - 1);
+    if (is_signed) val = bc6h_extend_sign(val, bits);
+    return val;
+}
+
+int bc6h_unquantize(int val, int bits, bool is_signed) {
+    if (!is_signed) {
+        if (bits >= 15) return val;
+        if (val == 0) return 0;
+        if (val == ((1 << bits) - 1)) return 0xFFFF;
+        return ((val << 16) + 0x8000) >> bits;
+    } else {
+        if (bits >= 16) return val;
+        bool s = val < 0;
+        if (s) val = -val;
+        int unq;
+        if (val == 0) unq = 0;
+        else if (val >= ((1 << (bits - 1)) - 1)) unq = 0x7FFF;
+        else unq = ((val << 15) + 0x4000) >> (bits - 1);
+        return s ? -unq : unq;
+    }
+}
+
+uint bc6h_finish_unquantize(int val, bool is_signed) {
+    if (!is_signed) {
+        return uint((val * 31) >> 6) & 0xFFFFu;
+    } else {
+        val = (val < 0) ? -(((-val) * 31) >> 5) : ((val * 31) >> 5);
+        if (val < 0) return (0x8000u | uint(-val)) & 0xFFFFu;
+        return uint(val) & 0xFFFFu;
+    }
+}
+
+void decode_bc6h_block(uvec4 bs, bool is_signed, out uint out_w0[16], out uint out_w1[16]) {
+    uint pos = 0u;
+    uint raw_mode = bs_read(bs, pos, 2u);
+    if (raw_mode > 1u)
+        raw_mode |= (bs_read(bs, pos, 3u) << 2u);
+
+    int r[4] = int[4](0, 0, 0, 0);
+    int g[4] = int[4](0, 0, 0, 0);
+    int b[4] = int[4](0, 0, 0, 0);
+    uint part = 0u;
+    int mode = -1;
+
+    if (raw_mode == 0u) { /* 0b00: mode 1 */
+        g[2] |= int(bs_read(bs, pos, 1u) << 4u);
+        b[2] |= int(bs_read(bs, pos, 1u) << 4u);
+        b[3] |= int(bs_read(bs, pos, 1u) << 4u);
+        r[0] |= int(bs_read(bs, pos, 10u));
+        g[0] |= int(bs_read(bs, pos, 10u));
+        b[0] |= int(bs_read(bs, pos, 10u));
+        r[1] |= int(bs_read(bs, pos, 5u));
+        g[3] |= int(bs_read(bs, pos, 1u) << 4u);
+        g[2] |= int(bs_read(bs, pos, 4u));
+        g[1] |= int(bs_read(bs, pos, 5u));
+        b[3] |= int(bs_read(bs, pos, 1u));
+        g[3] |= int(bs_read(bs, pos, 4u));
+        b[1] |= int(bs_read(bs, pos, 5u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 1u);
+        b[2] |= int(bs_read(bs, pos, 4u));
+        r[2] |= int(bs_read(bs, pos, 5u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 2u);
+        r[3] |= int(bs_read(bs, pos, 5u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 3u);
+        part = bs_read(bs, pos, 5u);
+        mode = 0;
+    } else if (raw_mode == 1u) { /* 0b01: mode 2 */
+        g[2] |= int(bs_read(bs, pos, 1u) << 5u);
+        g[3] |= int(bs_read(bs, pos, 1u) << 4u);
+        g[3] |= int(bs_read(bs, pos, 1u) << 5u);
+        r[0] |= int(bs_read(bs, pos, 7u));
+        b[3] |= int(bs_read(bs, pos, 1u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 1u);
+        b[2] |= int(bs_read(bs, pos, 1u) << 4u);
+        g[0] |= int(bs_read(bs, pos, 7u));
+        b[2] |= int(bs_read(bs, pos, 1u) << 5u);
+        b[3] |= int(bs_read(bs, pos, 1u) << 2u);
+        g[2] |= int(bs_read(bs, pos, 1u) << 4u);
+        b[0] |= int(bs_read(bs, pos, 7u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 3u);
+        b[3] |= int(bs_read(bs, pos, 1u) << 5u);
+        b[3] |= int(bs_read(bs, pos, 1u) << 4u);
+        r[1] |= int(bs_read(bs, pos, 6u));
+        g[2] |= int(bs_read(bs, pos, 4u));
+        g[1] |= int(bs_read(bs, pos, 6u));
+        g[3] |= int(bs_read(bs, pos, 4u));
+        b[1] |= int(bs_read(bs, pos, 6u));
+        b[2] |= int(bs_read(bs, pos, 4u));
+        r[2] |= int(bs_read(bs, pos, 6u));
+        r[3] |= int(bs_read(bs, pos, 6u));
+        part = bs_read(bs, pos, 5u);
+        mode = 1;
+    } else if (raw_mode == 2u) { /* 0b00010: mode 3 */
+        r[0] |= int(bs_read(bs, pos, 10u));
+        g[0] |= int(bs_read(bs, pos, 10u));
+        b[0] |= int(bs_read(bs, pos, 10u));
+        r[1] |= int(bs_read(bs, pos, 5u));
+        r[0] |= int(bs_read(bs, pos, 1u) << 10u);
+        g[2] |= int(bs_read(bs, pos, 4u));
+        g[1] |= int(bs_read(bs, pos, 4u));
+        g[0] |= int(bs_read(bs, pos, 1u) << 10u);
+        b[3] |= int(bs_read(bs, pos, 1u));
+        g[3] |= int(bs_read(bs, pos, 4u));
+        b[1] |= int(bs_read(bs, pos, 4u));
+        b[0] |= int(bs_read(bs, pos, 1u) << 10u);
+        b[3] |= int(bs_read(bs, pos, 1u) << 1u);
+        b[2] |= int(bs_read(bs, pos, 4u));
+        r[2] |= int(bs_read(bs, pos, 5u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 2u);
+        r[3] |= int(bs_read(bs, pos, 5u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 3u);
+        part = bs_read(bs, pos, 5u);
+        mode = 2;
+    } else if (raw_mode == 6u) { /* 0b00110: mode 4 */
+        r[0] |= int(bs_read(bs, pos, 10u));
+        g[0] |= int(bs_read(bs, pos, 10u));
+        b[0] |= int(bs_read(bs, pos, 10u));
+        r[1] |= int(bs_read(bs, pos, 4u));
+        r[0] |= int(bs_read(bs, pos, 1u) << 10u);
+        g[3] |= int(bs_read(bs, pos, 1u) << 4u);
+        g[2] |= int(bs_read(bs, pos, 4u));
+        g[1] |= int(bs_read(bs, pos, 5u));
+        g[0] |= int(bs_read(bs, pos, 1u) << 10u);
+        g[3] |= int(bs_read(bs, pos, 4u));
+        b[1] |= int(bs_read(bs, pos, 4u));
+        b[0] |= int(bs_read(bs, pos, 1u) << 10u);
+        b[3] |= int(bs_read(bs, pos, 1u) << 1u);
+        b[2] |= int(bs_read(bs, pos, 4u));
+        r[2] |= int(bs_read(bs, pos, 4u));
+        b[3] |= int(bs_read(bs, pos, 1u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 2u);
+        r[3] |= int(bs_read(bs, pos, 4u));
+        g[2] |= int(bs_read(bs, pos, 1u) << 4u);
+        b[3] |= int(bs_read(bs, pos, 1u) << 3u);
+        part = bs_read(bs, pos, 5u);
+        mode = 3;
+    } else if (raw_mode == 10u) { /* 0b01010: mode 5 */
+        r[0] |= int(bs_read(bs, pos, 10u));
+        g[0] |= int(bs_read(bs, pos, 10u));
+        b[0] |= int(bs_read(bs, pos, 10u));
+        r[1] |= int(bs_read(bs, pos, 4u));
+        r[0] |= int(bs_read(bs, pos, 1u) << 10u);
+        b[2] |= int(bs_read(bs, pos, 1u) << 4u);
+        g[2] |= int(bs_read(bs, pos, 4u));
+        g[1] |= int(bs_read(bs, pos, 4u));
+        g[0] |= int(bs_read(bs, pos, 1u) << 10u);
+        b[3] |= int(bs_read(bs, pos, 1u));
+        g[3] |= int(bs_read(bs, pos, 4u));
+        b[1] |= int(bs_read(bs, pos, 5u));
+        b[0] |= int(bs_read(bs, pos, 1u) << 10u);
+        b[2] |= int(bs_read(bs, pos, 4u));
+        r[2] |= int(bs_read(bs, pos, 4u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 1u);
+        b[3] |= int(bs_read(bs, pos, 1u) << 2u);
+        r[3] |= int(bs_read(bs, pos, 4u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 4u);
+        b[3] |= int(bs_read(bs, pos, 1u) << 3u);
+        part = bs_read(bs, pos, 5u);
+        mode = 4;
+    } else if (raw_mode == 14u) { /* 0b01110: mode 6 */
+        r[0] |= int(bs_read(bs, pos, 9u));
+        b[2] |= int(bs_read(bs, pos, 1u) << 4u);
+        g[0] |= int(bs_read(bs, pos, 9u));
+        g[2] |= int(bs_read(bs, pos, 1u) << 4u);
+        b[0] |= int(bs_read(bs, pos, 9u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 4u);
+        r[1] |= int(bs_read(bs, pos, 5u));
+        g[3] |= int(bs_read(bs, pos, 1u) << 4u);
+        g[2] |= int(bs_read(bs, pos, 4u));
+        g[1] |= int(bs_read(bs, pos, 5u));
+        b[3] |= int(bs_read(bs, pos, 1u));
+        g[3] |= int(bs_read(bs, pos, 4u));
+        b[1] |= int(bs_read(bs, pos, 5u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 1u);
+        b[2] |= int(bs_read(bs, pos, 4u));
+        r[2] |= int(bs_read(bs, pos, 5u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 2u);
+        r[3] |= int(bs_read(bs, pos, 5u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 3u);
+        part = bs_read(bs, pos, 5u);
+        mode = 5;
+    } else if (raw_mode == 18u) { /* 0b10010: mode 7 */
+        r[0] |= int(bs_read(bs, pos, 8u));
+        g[3] |= int(bs_read(bs, pos, 1u) << 4u);
+        b[2] |= int(bs_read(bs, pos, 1u) << 4u);
+        g[0] |= int(bs_read(bs, pos, 8u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 2u);
+        g[2] |= int(bs_read(bs, pos, 1u) << 4u);
+        b[0] |= int(bs_read(bs, pos, 8u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 3u);
+        b[3] |= int(bs_read(bs, pos, 1u) << 4u);
+        r[1] |= int(bs_read(bs, pos, 6u));
+        g[2] |= int(bs_read(bs, pos, 4u));
+        g[1] |= int(bs_read(bs, pos, 5u));
+        b[3] |= int(bs_read(bs, pos, 1u));
+        g[3] |= int(bs_read(bs, pos, 4u));
+        b[1] |= int(bs_read(bs, pos, 5u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 1u);
+        b[2] |= int(bs_read(bs, pos, 4u));
+        r[2] |= int(bs_read(bs, pos, 6u));
+        r[3] |= int(bs_read(bs, pos, 6u));
+        part = bs_read(bs, pos, 5u);
+        mode = 6;
+    } else if (raw_mode == 22u) { /* 0b10110: mode 8 */
+        r[0] |= int(bs_read(bs, pos, 8u));
+        b[3] |= int(bs_read(bs, pos, 1u));
+        b[2] |= int(bs_read(bs, pos, 1u) << 4u);
+        g[0] |= int(bs_read(bs, pos, 8u));
+        g[2] |= int(bs_read(bs, pos, 1u) << 5u);
+        g[2] |= int(bs_read(bs, pos, 1u) << 4u);
+        b[0] |= int(bs_read(bs, pos, 8u));
+        g[3] |= int(bs_read(bs, pos, 1u) << 5u);
+        b[3] |= int(bs_read(bs, pos, 1u) << 4u);
+        r[1] |= int(bs_read(bs, pos, 5u));
+        g[3] |= int(bs_read(bs, pos, 1u) << 4u);
+        g[2] |= int(bs_read(bs, pos, 4u));
+        g[1] |= int(bs_read(bs, pos, 6u));
+        g[3] |= int(bs_read(bs, pos, 4u));
+        b[1] |= int(bs_read(bs, pos, 5u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 1u);
+        b[2] |= int(bs_read(bs, pos, 4u));
+        r[2] |= int(bs_read(bs, pos, 5u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 2u);
+        r[3] |= int(bs_read(bs, pos, 5u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 3u);
+        part = bs_read(bs, pos, 5u);
+        mode = 7;
+    } else if (raw_mode == 26u) { /* 0b11010: mode 9 */
+        r[0] |= int(bs_read(bs, pos, 8u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 1u);
+        b[2] |= int(bs_read(bs, pos, 1u) << 4u);
+        g[0] |= int(bs_read(bs, pos, 8u));
+        b[2] |= int(bs_read(bs, pos, 1u) << 5u);
+        g[2] |= int(bs_read(bs, pos, 1u) << 4u);
+        b[0] |= int(bs_read(bs, pos, 8u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 5u);
+        b[3] |= int(bs_read(bs, pos, 1u) << 4u);
+        r[1] |= int(bs_read(bs, pos, 5u));
+        g[3] |= int(bs_read(bs, pos, 1u) << 4u);
+        g[2] |= int(bs_read(bs, pos, 4u));
+        g[1] |= int(bs_read(bs, pos, 5u));
+        b[3] |= int(bs_read(bs, pos, 1u));
+        g[3] |= int(bs_read(bs, pos, 4u));
+        b[1] |= int(bs_read(bs, pos, 6u));
+        b[2] |= int(bs_read(bs, pos, 4u));
+        r[2] |= int(bs_read(bs, pos, 5u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 2u);
+        r[3] |= int(bs_read(bs, pos, 5u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 3u);
+        part = bs_read(bs, pos, 5u);
+        mode = 8;
+    } else if (raw_mode == 30u) { /* 0b11110: mode 10 */
+        r[0] |= int(bs_read(bs, pos, 6u));
+        g[3] |= int(bs_read(bs, pos, 1u) << 4u);
+        b[3] |= int(bs_read(bs, pos, 1u));
+        b[3] |= int(bs_read(bs, pos, 1u) << 1u);
+        b[2] |= int(bs_read(bs, pos, 1u) << 4u);
+        g[0] |= int(bs_read(bs, pos, 6u));
+        g[2] |= int(bs_read(bs, pos, 1u) << 5u);
+        b[2] |= int(bs_read(bs, pos, 1u) << 5u);
+        b[3] |= int(bs_read(bs, pos, 1u) << 2u);
+        g[2] |= int(bs_read(bs, pos, 1u) << 4u);
+        b[0] |= int(bs_read(bs, pos, 6u));
+        g[3] |= int(bs_read(bs, pos, 1u) << 5u);
+        b[3] |= int(bs_read(bs, pos, 1u) << 3u);
+        b[3] |= int(bs_read(bs, pos, 1u) << 5u);
+        b[3] |= int(bs_read(bs, pos, 1u) << 4u);
+        r[1] |= int(bs_read(bs, pos, 6u));
+        g[2] |= int(bs_read(bs, pos, 4u));
+        g[1] |= int(bs_read(bs, pos, 6u));
+        g[3] |= int(bs_read(bs, pos, 4u));
+        b[1] |= int(bs_read(bs, pos, 6u));
+        b[2] |= int(bs_read(bs, pos, 4u));
+        r[2] |= int(bs_read(bs, pos, 6u));
+        r[3] |= int(bs_read(bs, pos, 6u));
+        part = bs_read(bs, pos, 5u);
+        mode = 9;
+    } else if (raw_mode == 3u) { /* 0b00011: mode 11 */
+        r[0] |= int(bs_read(bs, pos, 10u));
+        g[0] |= int(bs_read(bs, pos, 10u));
+        b[0] |= int(bs_read(bs, pos, 10u));
+        r[1] |= int(bs_read(bs, pos, 10u));
+        g[1] |= int(bs_read(bs, pos, 10u));
+        b[1] |= int(bs_read(bs, pos, 10u));
+        mode = 10;
+    } else if (raw_mode == 7u) { /* 0b00111: mode 12 */
+        r[0] |= int(bs_read(bs, pos, 10u));
+        g[0] |= int(bs_read(bs, pos, 10u));
+        b[0] |= int(bs_read(bs, pos, 10u));
+        r[1] |= int(bs_read(bs, pos, 9u));
+        r[0] |= int(bs_read(bs, pos, 1u) << 10u);
+        g[1] |= int(bs_read(bs, pos, 9u));
+        g[0] |= int(bs_read(bs, pos, 1u) << 10u);
+        b[1] |= int(bs_read(bs, pos, 9u));
+        b[0] |= int(bs_read(bs, pos, 1u) << 10u);
+        mode = 11;
+    } else if (raw_mode == 11u) { /* 0b01011: mode 13 */
+        r[0] |= int(bs_read(bs, pos, 10u));
+        g[0] |= int(bs_read(bs, pos, 10u));
+        b[0] |= int(bs_read(bs, pos, 10u));
+        r[1] |= int(bs_read(bs, pos, 8u));
+        r[0] |= int(bs_read_r(bs, pos, 2u) << 10u);
+        g[1] |= int(bs_read(bs, pos, 8u));
+        g[0] |= int(bs_read_r(bs, pos, 2u) << 10u);
+        b[1] |= int(bs_read(bs, pos, 8u));
+        b[0] |= int(bs_read_r(bs, pos, 2u) << 10u);
+        mode = 12;
+    } else if (raw_mode == 15u) { /* 0b01111: mode 14 */
+        r[0] |= int(bs_read(bs, pos, 10u));
+        g[0] |= int(bs_read(bs, pos, 10u));
+        b[0] |= int(bs_read(bs, pos, 10u));
+        r[1] |= int(bs_read(bs, pos, 4u));
+        r[0] |= int(bs_read_r(bs, pos, 6u) << 10u);
+        g[1] |= int(bs_read(bs, pos, 4u));
+        g[0] |= int(bs_read_r(bs, pos, 6u) << 10u);
+        b[1] |= int(bs_read(bs, pos, 4u));
+        b[0] |= int(bs_read_r(bs, pos, 6u) << 10u);
+        mode = 13;
+    } else {
+        /* Reserved modes: RGB = 0, A = 1.0h (0x3C00) */
+        for (uint p = 0u; p < 16u; p++) {
+            out_w0[p] = 0u;
+            out_w1[p] = 0x3C000000u;
+        }
+        return;
+    }
+
+    int n_ep = (mode >= 10) ? 2 : 4;
+    int bits_w = BC6H_BITS_W[mode];
+    if (is_signed) {
+        r[0] = bc6h_extend_sign(r[0], bits_w);
+        g[0] = bc6h_extend_sign(g[0], bits_w);
+        b[0] = bc6h_extend_sign(b[0], bits_w);
+    }
+    if ((mode != 9 && mode != 10) || is_signed) {
+        for (int i = 1; i < n_ep; i++) {
+            r[i] = bc6h_extend_sign(r[i], BC6H_BITS_DR[mode]);
+            g[i] = bc6h_extend_sign(g[i], BC6H_BITS_DG[mode]);
+            b[i] = bc6h_extend_sign(b[i], BC6H_BITS_DB[mode]);
+        }
+    }
+    if (mode != 9 && mode != 10) {
+        for (int i = 1; i < n_ep; i++) {
+            r[i] = bc6h_transform_inverse(r[i], r[0], bits_w, is_signed);
+            g[i] = bc6h_transform_inverse(g[i], g[0], bits_w, is_signed);
+            b[i] = bc6h_transform_inverse(b[i], b[0], bits_w, is_signed);
+        }
+    }
+    for (int i = 0; i < n_ep; i++) {
+        r[i] = bc6h_unquantize(r[i], bits_w, is_signed);
+        g[i] = bc6h_unquantize(g[i], bits_w, is_signed);
+        b[i] = bc6h_unquantize(b[i], bits_w, is_signed);
+    }
+
+    uint sub_mask = (mode >= 10) ? 0u : BC7_P2_SUB[part];
+    uint fix1 = (mode >= 10) ? 0u : BC7_P2_FIX[part];
+    for (uint p = 0u; p < 16u; p++) {
+        uint sub = (sub_mask >> p) & 1u;
+        uint ib = (mode >= 10) ? 4u : 3u;
+        if (p == 0u || (mode < 10 && p == fix1))
+            ib--;
+        uint idx = bs_read(bs, pos, ib);
+        int w = int((mode >= 10) ? BC7_W4[idx] : BC7_W3[idx]);
+        uint ep = sub * 2u;
+        int rr = (r[ep] * (64 - w) + r[ep + 1u] * w + 32) >> 6;
+        int gg = (g[ep] * (64 - w) + g[ep + 1u] * w + 32) >> 6;
+        int bb = (b[ep] * (64 - w) + b[ep + 1u] * w + 32) >> 6;
+        uint hr = bc6h_finish_unquantize(rr, is_signed);
+        uint hg = bc6h_finish_unquantize(gg, is_signed);
+        uint hb = bc6h_finish_unquantize(bb, is_signed);
+        out_w0[p] = hr | (hg << 16u);
+        out_w1[p] = hb | 0x3C000000u;
+    }
+}
+
 void main() {
     uint bx = gl_GlobalInvocationID.x;
     uint by = gl_GlobalInvocationID.y;
@@ -409,6 +807,20 @@ void main() {
             uint p = yy * 4u;
             dst_buf.data[di + 0u] = r[p + 0u] | (g[p + 0u] << 8u) | (r[p + 1u] << 16u) | (g[p + 1u] << 24u);
             dst_buf.data[di + 1u] = r[p + 2u] | (g[p + 2u] << 8u) | (r[p + 3u] << 16u) | (g[p + 3u] << 24u);
+        }
+    } else if (kind == 6u) {
+        uvec4 bs = uvec4(load_u32(sbo), load_u32(sbo + 4u), load_u32(sbo + 8u), load_u32(sbo + 12u));
+        uint w0[16], w1[16];
+        decode_bc6h_block(bs, is_signed, w0, w1);
+        for (uint yy = 0u; yy < 4u; yy++) {
+            uint y = by * 4u + yy;
+            if (y >= pc.height) break;
+            uint di = pc.dst_word_off + ((slice * pc.height + y) * pc.bw + bx) * 8u;
+            for (uint xx = 0u; xx < 4u; xx++) {
+                uint p = yy * 4u + xx;
+                dst_buf.data[di + xx * 2u + 0u] = w0[p];
+                dst_buf.data[di + xx * 2u + 1u] = w1[p];
+            }
         }
     } else if (kind == 7u) {
         uvec4 bs = uvec4(load_u32(sbo), load_u32(sbo + 4u), load_u32(sbo + 8u), load_u32(sbo + 12u));

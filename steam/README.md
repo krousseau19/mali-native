@@ -144,7 +144,7 @@ them, the next run restores them. Tested by `tools/run-tests.sh` (`guard-*`).
   rendering glitches or GPU hangs, useful `VKD3D_CONFIG` flags (in `game-<AppID>.env` or launch
   options, combined with `,nodxr`) are `force_static_cbv`, `no_upload_hvv`, and
   `disable_color_compression`.
-- **DX11 (`mali-dxvk`)**: BC1–BC5/BC7 textures are decoded on GPU (`MALI_COMPAT_BC_GPU_DECODE=1`)
+- **DX11 (`mali-dxvk`)**: BC1–BC7 textures are decoded on GPU (`MALI_COMPAT_BC_GPU_DECODE=1`)
   with 0 ms submit stall; pass `MALI_COMPAT_BC_TRANSCODE=1` for texture-heavy games to enable
   ETC2 caching and ~4x lower VRAM usage.
 - **Unity / DX11 via `mali-proton`**: relies on WSI `VK_KHR_swapchain_mutable_format` (included).

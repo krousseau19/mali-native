@@ -22,10 +22,15 @@ int main(void)
     xcb_map_window(c, win);
     xcb_flush(c);
 
-    const char *iext[] = { VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_XCB_SURFACE_EXTENSION_NAME };
+    const char *iext[] = {
+        VK_KHR_SURFACE_EXTENSION_NAME,
+        VK_KHR_XCB_SURFACE_EXTENSION_NAME,
+        VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME,
+        "VK_KHR_surface_maintenance1",
+    };
     VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_1 };
     VkInstanceCreateInfo ii = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app,
-        .enabledExtensionCount = 2, .ppEnabledExtensionNames = iext };
+        .enabledExtensionCount = 4, .ppEnabledExtensionNames = iext };
     VkInstance in; CK(vkCreateInstance(&ii, NULL, &in));
     uint32_t n = 1; VkPhysicalDevice pd; vkEnumeratePhysicalDevices(in, &n, &pd);
 
@@ -47,14 +52,24 @@ int main(void)
         VK_KHR_SWAPCHAIN_EXTENSION_NAME,
         VK_KHR_PRESENT_ID_EXTENSION_NAME,
         VK_KHR_PRESENT_WAIT_EXTENSION_NAME,
+        "VK_KHR_swapchain_maintenance1",
     };
-    VkPhysicalDevicePresentWaitFeaturesKHR en_pw = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR, .presentWait = VK_TRUE };
-    VkPhysicalDevicePresentIdFeaturesKHR en_pi = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR, .pNext = &en_pw, .presentId = VK_TRUE };
+    VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT en_m1 = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT, .swapchainMaintenance1 = VK_TRUE
+    };
+    VkPhysicalDevicePresentWaitFeaturesKHR en_pw = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR, .pNext = &en_m1, .presentWait = VK_TRUE
+    };
+    VkPhysicalDevicePresentIdFeaturesKHR en_pi = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR, .pNext = &en_pw, .presentId = VK_TRUE
+    };
     VkDeviceCreateInfo di = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &en_pi, .queueCreateInfoCount = 1,
-        .pQueueCreateInfos = &qi, .enabledExtensionCount = 3, .ppEnabledExtensionNames = dext };
+        .pQueueCreateInfos = &qi, .enabledExtensionCount = 4, .ppEnabledExtensionNames = dext };
     VkDevice dev; CK(vkCreateDevice(pd, &di, NULL, &dev));
     PFN_vkWaitForPresentKHR pfnWait = (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(dev, "vkWaitForPresentKHR");
     if (!pfnWait) { printf("FAIL vkWaitForPresentKHR missing\n"); return 2; }
+    PFN_vkReleaseSwapchainImagesEXT pfnRel = (PFN_vkReleaseSwapchainImagesEXT)vkGetDeviceProcAddr(dev, "vkReleaseSwapchainImagesKHR");
+    if (!pfnRel) { printf("FAIL vkReleaseSwapchainImagesKHR missing\n"); return 2; }
     VkQueue q; vkGetDeviceQueue(dev, 0, 0, &q);
 
     VkSurfaceCapabilitiesKHR caps; CK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(pd, surf, &caps));

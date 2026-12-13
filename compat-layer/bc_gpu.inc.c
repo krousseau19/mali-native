@@ -1,12 +1,13 @@
 /*
- * GPU compute BC1..BC5 + BC7 decoder for VK_LAYER_mali_compat
+ * GPU compute BC1..BC7 decoder for VK_LAYER_mali_compat
  * (MALI_COMPAT_BC_GPU_DECODE=1, default ON when MALI_COMPAT_EMULATE_BC=1).
  *
  * Included by bc_emu.inc.c. When a destination BC image is uncompressed
- * (!e->info.etc) and the format is supported (BC1, BC2, BC3, BC4, BC5, BC7),
- * vkCmdCopyBufferToImage(2) dispatches a Mali compute shader directly inside
- * the command buffer into a 256B-aligned staging slice (row pitch = bw * 4
- * texels), followed by a barrier and vkCmdCopyBufferToImage into the image.
+ * (!e->info.etc — all formats when BC_TRANSCODE=0, plus BC4/5 SNORM and BC6H
+ * when BC_TRANSCODE=1), vkCmdCopyBufferToImage(2) dispatches a Mali compute
+ * shader directly inside the command buffer into a 256B-aligned staging slice
+ * (row pitch = bw * 4 texels), followed by a barrier and vkCmdCopyBufferToImage
+ * into the image.
  *
  * Benefits:
  *  - Zero CPU stall inside vkQueueSubmit (and works on non-host-visible
@@ -15,7 +16,7 @@
  *  - Also handles non-BC (raw block) -> BC vkCmdCopyImage(2) on GPU.
  *  - Preserves and restores any bound COMPUTE pipeline/sets/push constants on
  *    the command buffer; falls back to CPU bcdec if compute push descriptors
- *    were already used by the app on the same command buffer or for BC6H.
+ *    were already used by the app on the same command buffer.
  */
 
 #include "bc_decode_spv.h"
@@ -26,7 +27,7 @@ static int bc_gpu_enabled(void)
     if (g_bc_gpu < 0) {
         g_bc_gpu = env_flag("MALI_COMPAT_BC_GPU_DECODE", 1);
         if (g_bc_gpu && emu_bc_enabled())
-            COMPAT_LOG("BCn GPU compute decode ENABLED (BC1-BC5, BC7 uncompressed)\n");
+            COMPAT_LOG("BCn GPU compute decode ENABLED (BC1-BC7 uncompressed)\n");
     }
     return g_bc_gpu;
 }
@@ -38,8 +39,9 @@ static uint32_t bc_gpu_shader_kind(int kind)
     case BCK_BC2: return 2u;
     case BCK_BC3: return 3u;
     case BCK_BC4: return 4u;
-    case BCK_BC5: return 5u;
-    case BCK_BC7: return 7u;
+    case BCK_BC5:  return 5u;
+    case BCK_BC6H: return 6u;
+    case BCK_BC7:  return 7u;
     default:      return 0u;
     }
 }
