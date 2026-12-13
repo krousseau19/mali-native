@@ -176,6 +176,7 @@ typedef struct {
     VkCommandBuffer cb;
     VkCommandPool pool;
     DeviceEntry *de;
+    int is_secondary;
     BcJob *jobs;
     uint32_t njobs, cap_jobs;
     StageChunk *chunks;
@@ -234,6 +235,7 @@ static void mem_report(const char *why)
 }
 static U64Map g_emu_images, g_mems, g_bufs, g_cmds, g_pool_compute;
 static void bc_gpu_reset_cmd_state(CmdRec *r);
+static int bc_gpu_pool_is_graphics(DeviceEntry *de, VkCommandPool pool);
 
 static int emu_image_lookup(VkImage img, EmuImage *out)
 {
@@ -935,6 +937,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkAllocateCommandBuffers(
                 cmdrec_reset(rec);
                 rec->pool = ai->commandPool;
                 rec->de = de;
+                rec->is_secondary = (ai->level == VK_COMMAND_BUFFER_LEVEL_SECONDARY);
             }
         }
     }
@@ -962,7 +965,18 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkBeginCommandBuffer(
     CmdRec *r = cmdrec_get(cb, 0, de);
     if (r)
         cmdrec_reset(r);
-    return de->next_BeginCommandBuffer(cb, bi);
+    VkResult res = de->next_BeginCommandBuffer(cb, bi);
+    if (res == VK_SUCCESS && de->dummy_ready && fake_rb2_enabled() &&
+        de->next_CmdBindVertexBuffers && de->dummy_vb_slots > 0 &&
+        (!r || (!r->is_secondary && bc_gpu_pool_is_graphics(de, r->pool)))) {
+        VkBuffer db[16];
+        VkDeviceSize zo[16] = {0};
+        uint32_t cnt = de->dummy_vb_slots <= 16 ? de->dummy_vb_slots : 16;
+        for (uint32_t i = 0; i < cnt; i++)
+            db[i] = de->dummy_buf;
+        de->next_CmdBindVertexBuffers(cb, 0, cnt, db, zo);
+    }
+    return res;
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL compat_vkResetCommandBuffer(
@@ -1792,11 +1806,21 @@ static void bc_emu_init_device(DeviceEntry *slot, PFN_vkGetDeviceProcAddr gdpa, 
     slot->free_chunks = NULL;
     slot->free_bytes = 0;
     slot->compute_qfam_mask = 0;
+    slot->graphics_qfam_mask = 0;
+    slot->dummy_vb_slots = 16;
     if (ie) {
         PFN_vkGetPhysicalDeviceMemoryProperties gmp =
             (PFN_vkGetPhysicalDeviceMemoryProperties)ie->next_gipa(ie->instance, "vkGetPhysicalDeviceMemoryProperties");
         if (gmp)
             gmp(pd, &slot->memprops);
+        PFN_vkGetPhysicalDeviceProperties gpdp =
+            (PFN_vkGetPhysicalDeviceProperties)ie->next_gipa(ie->instance, "vkGetPhysicalDeviceProperties");
+        if (gpdp) {
+            VkPhysicalDeviceProperties props;
+            gpdp(pd, &props);
+            if (props.limits.maxVertexInputBindings < slot->dummy_vb_slots)
+                slot->dummy_vb_slots = props.limits.maxVertexInputBindings;
+        }
         PFN_vkGetPhysicalDeviceQueueFamilyProperties gqfp =
             (PFN_vkGetPhysicalDeviceQueueFamilyProperties)ie->next_gipa(ie->instance, "vkGetPhysicalDeviceQueueFamilyProperties");
         if (gqfp) {
@@ -1805,9 +1829,12 @@ static void bc_emu_init_device(DeviceEntry *slot, PFN_vkGetDeviceProcAddr gdpa, 
             if (qcnt > 0 && qcnt <= 32) {
                 VkQueueFamilyProperties qprops[32];
                 gqfp(pd, &qcnt, qprops);
-                for (uint32_t qi = 0; qi < qcnt; qi++)
+                for (uint32_t qi = 0; qi < qcnt; qi++) {
                     if (qprops[qi].queueFlags & VK_QUEUE_COMPUTE_BIT)
                         slot->compute_qfam_mask |= (1u << qi);
+                    if (qprops[qi].queueFlags & VK_QUEUE_GRAPHICS_BIT)
+                        slot->graphics_qfam_mask |= (1u << qi);
+                }
             }
         }
     }

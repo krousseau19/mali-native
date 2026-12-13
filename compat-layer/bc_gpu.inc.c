@@ -72,10 +72,21 @@ static int bc_gpu_pool_is_compute(DeviceEntry *de, VkCommandPool pool)
     pthread_mutex_lock(&g_bc_lock);
     void *v = u64map_get(&g_pool_compute, HKEY(pool));
     pthread_mutex_unlock(&g_bc_lock);
-    /* Untracked pools (e.g. if hook bypassed) default to compute-capable when the GPU has only 1 compute family. */
     if (!v)
         return de && de->compute_qfam_mask != 0;
-    return ((uintptr_t)v == 2);
+    return (((uintptr_t)v) & 2u) != 0;
+}
+
+static int bc_gpu_pool_is_graphics(DeviceEntry *de, VkCommandPool pool)
+{
+    if (!pool)
+        return de && de->graphics_qfam_mask != 0;
+    pthread_mutex_lock(&g_bc_lock);
+    void *v = u64map_get(&g_pool_compute, HKEY(pool));
+    pthread_mutex_unlock(&g_bc_lock);
+    if (!v)
+        return de && de->graphics_qfam_mask != 0;
+    return (((uintptr_t)v) & 4u) != 0;
 }
 
 static int bc_gpu_ensure_ready(DeviceEntry *de)
@@ -280,9 +291,15 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateCommandPool(
         return VK_ERROR_INITIALIZATION_FAILED;
     VkResult res = de->next_CreateCommandPool(device, ci, alloc, pool);
     if (res == VK_SUCCESS && pool && *pool && ci) {
-        int is_comp = (ci->queueFamilyIndex < 32 && ((de->compute_qfam_mask >> ci->queueFamilyIndex) & 1u)) ? 2 : 1;
+        uintptr_t flags = 1u;
+        if (ci->queueFamilyIndex < 32) {
+            if ((de->compute_qfam_mask >> ci->queueFamilyIndex) & 1u)
+                flags |= 2u;
+            if ((de->graphics_qfam_mask >> ci->queueFamilyIndex) & 1u)
+                flags |= 4u;
+        }
         pthread_mutex_lock(&g_bc_lock);
-        u64map_put(&g_pool_compute, HKEY(*pool), (void *)(uintptr_t)is_comp);
+        u64map_put(&g_pool_compute, HKEY(*pool), (void *)flags);
         pthread_mutex_unlock(&g_bc_lock);
     }
     return res;

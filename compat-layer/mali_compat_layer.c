@@ -382,6 +382,8 @@ typedef struct {
     VkPipelineLayout bc_gpu_pl;
     VkPipeline bc_gpu_pipe;
     uint32_t compute_qfam_mask;
+    uint32_t graphics_qfam_mask;
+    uint32_t dummy_vb_slots;
 
     /* persistent driver pipeline cache (MALI_COMPAT_PIPELINE_CACHE) */
     PFN_vkCreateComputePipelines next_CreateComputePipelines;
@@ -2351,7 +2353,7 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkCmdBindVertexBuffers2(
     int need = 0;
     if (de->dummy_ready && pBuffers) {
         for (uint32_t i = 0; i < bindingCount; i++) {
-            if (pBuffers[i] == VK_NULL_HANDLE) { need = 1; break; }
+            if (pBuffers[i] == VK_NULL_HANDLE || (pSizes && pSizes[i] == 0)) { need = 1; break; }
         }
     }
     if (!need) {
@@ -2363,28 +2365,35 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkCmdBindVertexBuffers2(
     VkBuffer b_stack[32];
     VkDeviceSize o_stack[32];
     VkDeviceSize s_stack[32];
+    VkDeviceSize st_stack[32];
     VkBuffer *bufs = bindingCount <= 32 ? b_stack : (VkBuffer *)malloc(bindingCount * sizeof(VkBuffer));
     VkDeviceSize *offs = bindingCount <= 32 ? o_stack : (VkDeviceSize *)malloc(bindingCount * sizeof(VkDeviceSize));
     VkDeviceSize *szs = NULL;
+    VkDeviceSize *strs = NULL;
     if (pSizes)
         szs = bindingCount <= 32 ? s_stack : (VkDeviceSize *)malloc(bindingCount * sizeof(VkDeviceSize));
+    if (pStrides)
+        strs = bindingCount <= 32 ? st_stack : (VkDeviceSize *)malloc(bindingCount * sizeof(VkDeviceSize));
 
     for (uint32_t i = 0; i < bindingCount; i++) {
-        if (pBuffers[i] == VK_NULL_HANDLE) {
+        if (pBuffers[i] == VK_NULL_HANDLE || (pSizes && pSizes[i] == 0)) {
             bufs[i] = de->dummy_buf;
             offs[i] = 0;
             if (szs) szs[i] = de->dummy_buf_size;
+            if (strs) strs[i] = 0;
         } else {
             bufs[i] = pBuffers[i];
             offs[i] = pOffsets ? pOffsets[i] : 0;
             if (szs) szs[i] = pSizes[i];
+            if (strs) strs[i] = pStrides[i];
         }
     }
     de->next_CmdBindVertexBuffers2(commandBuffer, firstBinding, bindingCount,
-                                   bufs, offs, szs, pStrides);
+                                   bufs, offs, szs, strs);
     if (bufs != b_stack) free(bufs);
     if (offs != o_stack) free(offs);
     if (szs && szs != s_stack) free(szs);
+    if (strs && strs != st_stack) free(strs);
 }
 
 static VKAPI_ATTR void VKAPI_CALL compat_vkCmdPushDescriptorSet2(
@@ -2495,7 +2504,7 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkCmdBindIndexBuffer2(
     if (!de || !de->next_CmdBindIndexBuffer2)
         return;
 
-    if (de->dummy_ready && buffer == VK_NULL_HANDLE) {
+    if (de->dummy_ready && (buffer == VK_NULL_HANDLE || size == 0)) {
         buffer = de->dummy_buf;
         offset = 0;
         size = de->dummy_buf_size;
