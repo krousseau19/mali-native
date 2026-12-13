@@ -1,0 +1,417 @@
+diff --git a/layer/VkLayer_window_system_integration.json b/layer/VkLayer_window_system_integration.json
+index 3ea53e0..6fd49b9 100644
+--- a/layer/VkLayer_window_system_integration.json
++++ b/layer/VkLayer_window_system_integration.json
+@@ -40,6 +40,13 @@
+             },
+             {"name": "VK_KHR_swapchain_mutable_format", "spec_version": "1"},
+             {"name": "VK_KHR_present_id", "spec_version": "1"},
++            {
++                "name": "VK_KHR_present_wait",
++                "spec_version": "1",
++                "entrypoints": [
++                    "vkWaitForPresentKHR"
++                ]
++            },
+             {
+                 "name": "VK_EXT_swapchain_maintenance1",
+                 "spec_version": "1",
+diff --git a/layer/layer.cpp b/layer/layer.cpp
+index ed5808d..078b4dc 100644
+--- a/layer/layer.cpp
++++ b/layer/layer.cpp
+@@ -377,6 +377,13 @@ VKAPI_ATTR VkResult create_device(VkPhysicalDevice physicalDevice, const VkDevic
+       device_data.set_present_id_feature_enabled(present_id_features->presentId);
+    }
+ 
++   const auto present_wait_features = util::find_extension<VkPhysicalDevicePresentWaitFeaturesKHR>(
++      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR, pCreateInfo->pNext);
++   if (present_wait_features != nullptr)
++   {
++      device_data.set_present_wait_feature_enabled(present_wait_features->presentWait);
++   }
++
+    auto *physical_device_swapchain_maintenance1_features =
+       util::find_extension<VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT>(
+          VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT, pCreateInfo->pNext);
+@@ -502,6 +509,13 @@ wsi_layer_vkGetPhysicalDeviceFeatures2KHR(VkPhysicalDevice physicalDevice,
+       present_id_features->presentId = true;
+    }
+ 
++   auto *present_wait_features = util::find_extension<VkPhysicalDevicePresentWaitFeaturesKHR>(
++      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR, pFeatures->pNext);
++   if (present_wait_features != nullptr)
++   {
++      present_wait_features->presentWait = VK_TRUE;
++   }
++
+    wsi::set_swapchain_maintenance1_state(physicalDevice, physical_device_swapchain_maintenance1_features);
+ 
+ #if VULKAN_WSI_LAYER_EXPERIMENTAL
+@@ -553,6 +567,12 @@ wsi_layer_vkGetDeviceProcAddr(VkDevice device, const char *funcName) VWL_API_POS
+    GET_PROC_ADDR(vkCreateImage);
+    GET_PROC_ADDR(vkBindImageMemory2);
+ 
++   /* VK_KHR_present_wait */
++   if (layer::device_private_data::get(device).is_device_extension_enabled(VK_KHR_PRESENT_WAIT_EXTENSION_NAME))
++   {
++      GET_PROC_ADDR(vkWaitForPresentKHR);
++   }
++
+    /* VK_EXT_swapchain_maintenance1 */
+    if (layer::device_private_data::get(device).is_device_extension_enabled(
+           VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME))
+diff --git a/layer/private_data.cpp b/layer/private_data.cpp
+index f77f606..55c52bf 100644
+--- a/layer/private_data.cpp
++++ b/layer/private_data.cpp
+@@ -416,6 +416,7 @@ device_private_data::device_private_data(instance_private_data &inst_data, VkPhy
+    , enabled_extensions{ allocator }
+    , compression_control_enabled{ false }
+    , present_id_enabled { false }
++   , present_wait_enabled { false }
+    , swapchain_maintenance1_enabled{ false }
+ #if VULKAN_WSI_LAYER_EXPERIMENTAL
+    , present_timing_enabled { true }
+@@ -591,6 +592,16 @@ bool device_private_data::is_present_id_enabled()
+    return present_id_enabled;
+ }
+ 
++void device_private_data::set_present_wait_feature_enabled(bool enable)
++{
++   present_wait_enabled = enable;
++}
++
++bool device_private_data::is_present_wait_enabled() const
++{
++   return present_wait_enabled;
++}
++
+ void device_private_data::set_swapchain_maintenance1_enabled(bool enable)
+ {
+    swapchain_maintenance1_enabled = enable;
+diff --git a/layer/private_data.hpp b/layer/private_data.hpp
+index 8d42e04..7e046fa 100644
+--- a/layer/private_data.hpp
++++ b/layer/private_data.hpp
+@@ -877,6 +877,9 @@ public:
+     */
+    bool is_present_id_enabled();
+ 
++   void set_present_wait_feature_enabled(bool enable);
++   bool is_present_wait_enabled() const;
++
+    /**
+     * @brief Selectively enable/disable the swapchain maintenance1 features for this device.
+     *
+@@ -942,6 +945,7 @@ private:
+     *
+     */
+    bool present_id_enabled;
++   bool present_wait_enabled;
+ 
+    /**
+     * @brief Stores whether the device has enabled support for the swapchain maintenance1 features.
+diff --git a/layer/swapchain_api.cpp b/layer/swapchain_api.cpp
+index 693611f..5f1c289 100644
+--- a/layer/swapchain_api.cpp
++++ b/layer/swapchain_api.cpp
+@@ -40,6 +40,7 @@
+ #include <wsi/synchronization.hpp>
+ #include <wsi/wsi_factory.hpp>
+ #include <wsi/extensions/frame_boundary.hpp>
++#include <wsi/extensions/present_id.hpp>
+ #include "util/macros.hpp"
+ 
+ VWL_VKAPI_CALL(VkResult)
+@@ -437,3 +438,35 @@ wsi_layer_vkGetSwapchainStatusKHR(VkDevice device, VkSwapchainKHR swapchain) VWL
+ 
+    return sc->get_swapchain_status();
+ }
++
++VWL_VKAPI_CALL(VkResult)
++wsi_layer_vkWaitForPresentKHR(VkDevice device, VkSwapchainKHR swapchain, uint64_t presentId,
++                              uint64_t timeout) VWL_API_POST
++{
++   auto &device_data = layer::device_private_data::get(device);
++
++   if (!device_data.layer_owns_swapchain(swapchain))
++   {
++      auto fn = device_data.disp.get_fn<PFN_vkWaitForPresentKHR>("vkWaitForPresentKHR");
++      if (fn.has_value())
++      {
++         return (*fn)(device, swapchain, presentId, timeout);
++      }
++      return VK_ERROR_INITIALIZATION_FAILED;
++   }
++
++   auto *sc = reinterpret_cast<wsi::swapchain_base *>(swapchain);
++   VkResult status = sc->get_swapchain_status();
++   if (status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR)
++   {
++      return status;
++   }
++
++   auto *ext = sc->get_swapchain_extension<wsi::wsi_ext_present_id>(false);
++   if (ext == nullptr)
++   {
++      return VK_SUCCESS;
++   }
++
++   return ext->wait_for_present(presentId, timeout);
++}
+diff --git a/layer/swapchain_api.hpp b/layer/swapchain_api.hpp
+index d882da6..68b5310 100644
+--- a/layer/swapchain_api.hpp
++++ b/layer/swapchain_api.hpp
+@@ -79,3 +79,7 @@ wsi_layer_vkBindImageMemory2(VkDevice device, uint32_t bindInfoCount,
+ 
+ VWL_VKAPI_CALL(VkResult)
+ wsi_layer_vkGetSwapchainStatusKHR(VkDevice device, VkSwapchainKHR swapchain) VWL_API_POST;
++
++VWL_VKAPI_CALL(VkResult)
++wsi_layer_vkWaitForPresentKHR(VkDevice device, VkSwapchainKHR swapchain, uint64_t presentId,
++                              uint64_t timeout) VWL_API_POST;
+diff --git a/wsi/extensions/present_id.cpp b/wsi/extensions/present_id.cpp
+index 0d31137..d95f442 100644
+--- a/wsi/extensions/present_id.cpp
++++ b/wsi/extensions/present_id.cpp
+@@ -29,16 +29,84 @@
+  */
+ #include "present_id.hpp"
+ 
++#include <chrono>
++#include <cstdint>
++
+ namespace wsi
+ {
+ 
++wsi_ext_present_id::~wsi_ext_present_id()
++{
++   {
++      std::lock_guard<std::mutex> lock(m_mutex);
++      m_destroyed = true;
++   }
++   m_cv.notify_all();
++}
++
+ void wsi_ext_present_id::set_present_id(uint64_t value)
+ {
+    if (value != 0)
+    {
+-      assert(value > m_present_id);
+-      m_present_id = value;
++      {
++         std::lock_guard<std::mutex> lock(m_mutex);
++         if (value > m_present_id)
++         {
++            m_present_id = value;
++         }
++      }
++      m_cv.notify_all();
++   }
++}
++
++void wsi_ext_present_id::set_error(VkResult error)
++{
++   if (error != VK_SUCCESS)
++   {
++      {
++         std::lock_guard<std::mutex> lock(m_mutex);
++         if (m_error == VK_SUCCESS)
++         {
++            m_error = error;
++         }
++      }
++      m_cv.notify_all();
++   }
++}
++
++VkResult wsi_ext_present_id::wait_for_present(uint64_t present_id, uint64_t timeout)
++{
++   std::unique_lock<std::mutex> lock(m_mutex);
++   auto done = [&]() { return m_present_id >= present_id || m_destroyed || m_error != VK_SUCCESS; };
++
++   if (!done())
++   {
++      if (timeout == 0)
++      {
++         return VK_TIMEOUT;
++      }
++      if (timeout == UINT64_MAX)
++      {
++         m_cv.wait(lock, done);
++      }
++      else
++      {
++         /* Clamp to avoid steady_clock::time_point overflow on huge finite timeouts. */
++         constexpr uint64_t max_ns = 365ULL * 24ULL * 3600ULL * 1000000000ULL;
++         uint64_t clamped = timeout > max_ns ? max_ns : timeout;
++         m_cv.wait_for(lock, std::chrono::nanoseconds(clamped), done);
++      }
++   }
++
++   if (m_present_id >= present_id)
++   {
++      return VK_SUCCESS;
++   }
++   if (m_error != VK_SUCCESS)
++   {
++      return m_error;
+    }
++   return m_destroyed ? VK_ERROR_OUT_OF_DATE_KHR : VK_TIMEOUT;
+ }
+ 
+ };
+diff --git a/wsi/extensions/present_id.hpp b/wsi/extensions/present_id.hpp
+index 7c3e6e3..e646161 100644
+--- a/wsi/extensions/present_id.hpp
++++ b/wsi/extensions/present_id.hpp
+@@ -30,6 +30,9 @@
+ 
+ #pragma once
+ 
++#include <condition_variable>
++#include <mutex>
++
+ #include <util/custom_allocator.hpp>
+ #include <util/macros.hpp>
+ 
+@@ -52,6 +55,8 @@ public:
+     */
+    WSI_DEFINE_EXTENSION(VK_KHR_PRESENT_ID_EXTENSION_NAME);
+ 
++   ~wsi_ext_present_id() override;
++
+    /**
+     * @brief Set the present ID for the swapchain.
+     *
+@@ -59,11 +64,27 @@ public:
+     */
+    void set_present_id(uint64_t value);
+ 
++   /**
++    * @brief Notify waiting threads of a swapchain error or teardown.
++    *
++    * @param error Non-VK_SUCCESS error code to wake waiters with.
++    */
++   void set_error(VkResult error);
++
++   /**
++    * @brief Wait until the swapchain has presented at least @p present_id.
++    */
++   VkResult wait_for_present(uint64_t present_id, uint64_t timeout);
++
+ private:
++   std::mutex m_mutex;
++   std::condition_variable m_cv;
+    /**
+     * @brief Current present ID for this swapchain.
+     */
+    uint64_t m_present_id{ 0 };
++   VkResult m_error{ VK_SUCCESS };
++   bool m_destroyed{ false };
+ };
+ 
+ } /* namespace wsi */
+diff --git a/wsi/swapchain_base.cpp b/wsi/swapchain_base.cpp
+index 3b94fef..305ed93 100644
+--- a/wsi/swapchain_base.cpp
++++ b/wsi/swapchain_base.cpp
+@@ -47,6 +47,7 @@
+ #include "swapchain_base.hpp"
+ #include "wsi_factory.hpp"
+ 
++#include "extensions/present_id.hpp"
+ #include "extensions/present_timing.hpp"
+ #include "extensions/swapchain_maintenance.hpp"
+ 
+@@ -381,6 +382,19 @@ VkResult swapchain_base::init(VkDevice device, const VkSwapchainCreateInfoKHR *s
+    return VK_SUCCESS;
+ }
+ 
++void swapchain_base::set_error_state(VkResult state)
++{
++   m_error_state = state;
++   if (state != VK_SUCCESS)
++   {
++      auto *ext = get_swapchain_extension<wsi_ext_present_id>(false);
++      if (ext != nullptr)
++      {
++         ext->set_error(state);
++      }
++   }
++}
++
+ void swapchain_base::teardown()
+ {
+    /* This method will block until all resources associated with this swapchain
+diff --git a/wsi/swapchain_base.hpp b/wsi/swapchain_base.hpp
+index 1c20df1..9259072 100644
+--- a/wsi/swapchain_base.hpp
++++ b/wsi/swapchain_base.hpp
+@@ -621,10 +621,7 @@ protected:
+     *
+     * @param state Error code to be returned from acquire_next_image.
+     */
+-   void set_error_state(VkResult state)
+-   {
+-      m_error_state = state;
+-   }
++   void set_error_state(VkResult state);
+ 
+ private:
+    std::mutex m_image_acquire_lock;
+diff --git a/wsi/wayland/swapchain.cpp b/wsi/wayland/swapchain.cpp
+index 2b5e8c2..d7fa510 100644
+--- a/wsi/wayland/swapchain.cpp
++++ b/wsi/wayland/swapchain.cpp
+@@ -117,7 +117,7 @@ VkResult swapchain::add_required_extensions(VkDevice device, const VkSwapchainCr
+       }
+    }
+ 
+-   if (m_device_data.is_present_id_enabled())
++   if (m_device_data.is_present_id_enabled() || m_device_data.is_present_wait_enabled())
+    {
+       if (!add_swapchain_extension(m_allocator.make_unique<wsi_ext_present_id>()))
+       {
+@@ -645,7 +645,7 @@ void swapchain::commit_image(const pending_present_request &pending_present, boo
+       set_error_state(VK_ERROR_SURFACE_LOST_KHR);
+    }
+ 
+-   if (m_device_data.is_present_id_enabled())
++   if (m_device_data.is_present_id_enabled() || m_device_data.is_present_wait_enabled())
+    {
+       auto *ext = get_swapchain_extension<wsi_ext_present_id>(true);
+       ext->set_present_id(pending_present.present_id);
+diff --git a/wsi/x11/swapchain.cpp b/wsi/x11/swapchain.cpp
+index 8bcf8f2..3ab592b 100644
+--- a/wsi/x11/swapchain.cpp
++++ b/wsi/x11/swapchain.cpp
+@@ -963,7 +963,7 @@ void swapchain::present_image(const pending_present_request &pending_present)
+    {
+       if (!m_present_event_thread_run)
+       {
+-         if (m_device_data.is_present_id_enabled())
++         if (m_device_data.is_present_id_enabled() || m_device_data.is_present_wait_enabled())
+          {
+             auto *ext = get_swapchain_extension<wsi_ext_present_id>(true);
+             ext->set_present_id(pending_present.present_id);
+@@ -1046,7 +1046,7 @@ void swapchain::present_image(const pending_present_request &pending_present)
+       unpresent_image(pending_present.image_index);
+    }
+ 
+-   if (m_device_data.is_present_id_enabled())
++   if (m_device_data.is_present_id_enabled() || m_device_data.is_present_wait_enabled())
+    {
+       auto *ext = get_swapchain_extension<wsi_ext_present_id>(true);
+       ext->set_present_id(pending_present.present_id);
+@@ -1175,7 +1175,7 @@ VkResult swapchain::add_required_extensions(VkDevice device, const VkSwapchainCr
+    UNUSED(device);
+    UNUSED(swapchain_create_info);
+ 
+-   if (m_device_data.is_present_id_enabled())
++   if (m_device_data.is_present_id_enabled() || m_device_data.is_present_wait_enabled())
+    {
+       if (!add_swapchain_extension(m_allocator.make_unique<wsi_ext_present_id>()))
+       {

@@ -50,6 +50,11 @@ ChromeOS's `libmali` only exposes `VK_EXT_headless_surface` (no Wayland/X11 swap
    directly in `wsi/` instead of routing Wayland apps through `sommelier`'s Wayland proxy
    (without `-X`), because `sommelier`'s Wayland proxy distorts/breaks native Wayland clients
    on ChromeOS. Disabled with `WSI_WAYLAND_AURA_APP_ID=0`.
+7. **`chromeos-present-wait.patch`** — implements `VK_KHR_present_wait` (`vkWaitForPresentKHR`)
+   on top of the layer's existing `VK_KHR_present_id` tracking (`wsi_ext_present_id`) using a
+   mutex + condition variable signaled on presentation completion or swapchain error/teardown.
+   Enables `vkd3d-proton`'s low-latency frame pacing (`Ensure maximum latency of N frames with
+   KHR_present_wait`). Test: `wsi/tests/present_wait_test.c`.
 
 ## Environment variables
 | Variable | Effect |

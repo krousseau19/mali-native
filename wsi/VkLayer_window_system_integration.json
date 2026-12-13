@@ -38,6 +38,13 @@
             {"name": "VK_KHR_swapchain_mutable_format", "spec_version": "1"},
             {"name": "VK_KHR_present_id", "spec_version": "1"},
             {
+                "name": "VK_KHR_present_wait",
+                "spec_version": "1",
+                "entrypoints": [
+                    "vkWaitForPresentKHR"
+                ]
+            },
+            {
                 "name": "VK_EXT_swapchain_maintenance1",
                 "spec_version": "1",
                 "entrypoints": [

@@ -28,12 +28,18 @@
 #pragma GCC diagnostic pop
 
 static int g_emu_bc = -1;
+static int bc_gpu_enabled(void);
+static int bc_transcode_enabled(void);
 static int emu_bc_enabled(void)
 {
     if (g_emu_bc < 0) {
         g_emu_bc = env_flag("MALI_COMPAT_EMULATE_BC", 0);
-        if (g_emu_bc)
-            fprintf(stderr, "mali-compat: BCn texture emulation ENABLED (CPU decode at submit)\n");
+        if (g_emu_bc) {
+            if (!bc_transcode_enabled() && bc_gpu_enabled())
+                fprintf(stderr, "mali-compat: BCn texture emulation ENABLED (GPU compute BC1-BC5/BC7, CPU fallback)\n");
+            else
+                fprintf(stderr, "mali-compat: BCn texture emulation ENABLED (CPU decode at submit)\n");
+        }
     }
     return g_emu_bc;
 }
@@ -127,6 +133,7 @@ static int is_bc_format(VkFormat f) { return bc_info(f, NULL); }
 typedef struct {
     VkFormat bc_format;
     BcInfo info;
+    VkExtent3D extent;
     VkDeviceSize mem_size;
 } EmuImage;
 
@@ -142,6 +149,8 @@ typedef struct {
     VkDeviceMemory mem;
     VkDeviceSize offset;
     VkDeviceSize size;      /* from vkGetBufferMemoryRequirements-less tracking: memory size bound */
+    int gpu_readable;       /* created with STORAGE_BUFFER_BIT for GPU compute BC decode */
+    VkDeviceSize buf_size;
 } BufInfo;
 
 typedef struct StageChunk {
@@ -175,6 +184,18 @@ typedef struct {
     /* attachment-less render pass clamp (MALI_COMPAT_CLAMP_NOATT) */
     int in_noatt;
     uint32_t noatt_w, noatt_h;
+    /* tracked COMPUTE bind state for GPU compute BC decode (bc_gpu.inc.c) */
+    VkPipeline comp_pipe;
+    VkPipelineLayout comp_set_layout;
+    VkDescriptorSet comp_sets[8];
+    uint32_t comp_dyn_cnt[8];
+    uint32_t comp_dyn_offs[8][16];
+    int comp_any_set;
+    VkPipelineLayout comp_pc_layout;
+    VkShaderStageFlags comp_pc_stages;
+    uint32_t comp_pc_off, comp_pc_size;
+    uint8_t comp_pc[128];
+    int comp_dirty;
 } CmdRec;
 
 static pthread_mutex_t g_bc_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -185,6 +206,7 @@ static pthread_mutex_t g_bc_lock = PTHREAD_MUTEX_INITIALIZER;
  * (e.g. alloc 2048 / free 2039 MiB in a loop) does not flood the log. */
 static int64_t g_mem_app = 0, g_mem_app_peak = 0, g_mem_stage = 0, g_mem_bcimg = 0;
 static int64_t g_mem_app_count = 0, g_bcimg_count = 0, g_mem_dedicated = 0;
+static int64_t g_fake_cc_allocs = 0, g_fake_cc_bytes = 0;
 static int64_t g_mem_last_report = 0;
 
 static void mem_report(const char *why)
@@ -206,8 +228,12 @@ static void mem_report(const char *why)
             (long long)(total >> 20), (long long)g_mem_app_count, (long long)(g_mem_dedicated >> 20),
             (long long)(g_mem_app_peak >> 20), (long long)(g_mem_bcimg >> 20), (long long)g_bcimg_count,
             (long long)(g_mem_stage >> 20));
+    if (debug_enabled() && g_fake_cc_allocs > 0)
+        COMPAT_LOG("FAKE_CACHED_COHERENT coherent-type allocs: %lld (%lld MiB)\n",
+                   (long long)g_fake_cc_allocs, (long long)(g_fake_cc_bytes >> 20));
 }
-static U64Map g_emu_images, g_mems, g_bufs, g_cmds;
+static U64Map g_emu_images, g_mems, g_bufs, g_cmds, g_pool_compute;
+static void bc_gpu_reset_cmd_state(CmdRec *r);
 
 static int emu_image_lookup(VkImage img, EmuImage *out)
 {
@@ -263,7 +289,8 @@ static StageChunk *stage_chunk_create(DeviceEntry *de, VkDeviceSize need)
         return NULL;
     VkBufferCreateInfo bci = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bci.size = size;
-    bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (de->next_CreateBuffer(de->device, &bci, NULL, &c->buf) != VK_SUCCESS)
         goto fail;
@@ -311,7 +338,7 @@ static void stage_chunk_release(DeviceEntry *de, StageChunk *c)
 
 static int stage_alloc(CmdRec *r, VkDeviceSize size, VkBuffer *buf, VkDeviceSize *off, uint8_t **ptr)
 {
-    size = (size + 15) & ~(VkDeviceSize)15;
+    size = (size + 255) & ~(VkDeviceSize)255;
     StageChunk *c = r->chunks;
     if (!c || c->size - c->used < size) {
         c = stage_chunk_create(r->de, size);
@@ -357,6 +384,7 @@ static void cmdrec_reset(CmdRec *r)
     r->chunks = NULL;
     r->njobs = 0;
     r->nchildren = 0;
+    bc_gpu_reset_cmd_state(r);
 }
 
 static void cmdrec_destroy(VkCommandBuffer cb)
@@ -603,6 +631,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateImage(
         if (e) {
             e->bc_format = ci->format;
             e->info = bi;
+            e->extent = ci->extent;
             e->mem_size = 0;
             if (de->next_GetImageMemoryRequirements) {
                 VkMemoryRequirements rq;
@@ -735,9 +764,16 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkAllocateMemory(
             g_mem_app_peak = t;
         mem_report("alloc");
     }
-    if (ai->memoryTypeIndex < de->memprops.memoryTypeCount)
-        mi->host_visible = (de->memprops.memoryTypes[ai->memoryTypeIndex].propertyFlags &
-                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
+    if (ai->memoryTypeIndex < de->memprops.memoryTypeCount) {
+        VkMemoryPropertyFlags pf = de->memprops.memoryTypes[ai->memoryTypeIndex].propertyFlags;
+        mi->host_visible = (pf & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
+        if ((pf & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) ==
+            (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) &&
+            !(pf & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) {
+            __atomic_add_fetch(&g_fake_cc_allocs, 1, __ATOMIC_RELAXED);
+            __atomic_add_fetch(&g_fake_cc_bytes, (int64_t)mi->size, __ATOMIC_RELAXED);
+        }
+    }
     const VkBaseInStructure *cur = (const VkBaseInStructure *)ai->pNext;
     while (cur) {
         if (cur->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT) {
@@ -830,14 +866,17 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkUnmapMemory2(
 
 static void buf_set_binding(VkBuffer buf, VkDeviceMemory mem, VkDeviceSize off)
 {
-    BufInfo *bi = (BufInfo *)calloc(1, sizeof(*bi));
-    if (!bi)
-        return;
-    bi->mem = mem;
-    bi->offset = off;
     pthread_mutex_lock(&g_bc_lock);
-    free(u64map_del(&g_bufs, HKEY(buf)));
-    u64map_put(&g_bufs, HKEY(buf), bi);
+    BufInfo *bi = (BufInfo *)u64map_get(&g_bufs, HKEY(buf));
+    if (!bi) {
+        bi = (BufInfo *)calloc(1, sizeof(*bi));
+        if (bi)
+            u64map_put(&g_bufs, HKEY(buf), bi);
+    }
+    if (bi) {
+        bi->mem = mem;
+        bi->offset = off;
+    }
     pthread_mutex_unlock(&g_bc_lock);
 }
 
@@ -962,6 +1001,9 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkDestroyCommandPool(
         for (uint32_t i = 0; i < n; i++)
             cmdrec_destroy(arr[i]->cb);
         free(arr);
+        pthread_mutex_lock(&g_bc_lock);
+        u64map_del(&g_pool_compute, HKEY(pool));
+        pthread_mutex_unlock(&g_bc_lock);
     }
     if (de && de->next_DestroyCommandPool)
         de->next_DestroyCommandPool(device, pool, alloc);
@@ -989,6 +1031,8 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkCmdExecuteCommands(
     }
     de->next_CmdExecuteCommands(cb, count, secondaries);
 }
+
+#include "bc_gpu.inc.c"
 
 /* ---- device: copies ---- */
 
@@ -1042,6 +1086,17 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkCmdCopyBufferToImage(
         VkBufferImageCopy reg = regions[i];
         VkBuffer sb;
         VkDeviceSize so;
+        uint32_t row_texels = 0;
+        if (bc_gpu_can_decode(de, r, &e, src, 0) &&
+            bc_gpu_decode_region(de, r, cb, src, reg.bufferOffset, reg.bufferRowLength,
+                                 reg.bufferImageHeight, reg.imageExtent,
+                                 reg.imageSubresource.layerCount, &e, &sb, &so, &row_texels)) {
+            reg.bufferOffset = so;
+            reg.bufferRowLength = row_texels;
+            reg.bufferImageHeight = reg.imageExtent.height;
+            de->next_CmdCopyBufferToImage(cb, sb, dst, layout, 1, &reg);
+            continue;
+        }
         if (!r || !bc_record_region(r, src, &e, reg.bufferOffset, reg.bufferRowLength,
                                     reg.bufferImageHeight, reg.imageExtent,
                                     reg.imageSubresource.layerCount, &sb, &so)) {
@@ -1073,7 +1128,20 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkCmdCopyBufferToImage2(
         VkCopyBufferToImageInfo2 ni = *info;
         VkBuffer sb;
         VkDeviceSize so;
+        uint32_t row_texels = 0;
         ni.regionCount = 1;
+        if (bc_gpu_can_decode(de, r, &e, info->srcBuffer, 0) &&
+            bc_gpu_decode_region(de, r, cb, info->srcBuffer, reg.bufferOffset, reg.bufferRowLength,
+                                 reg.bufferImageHeight, reg.imageExtent,
+                                 reg.imageSubresource.layerCount, &e, &sb, &so, &row_texels)) {
+            reg.bufferOffset = so;
+            reg.bufferRowLength = row_texels;
+            reg.bufferImageHeight = reg.imageExtent.height;
+            ni.srcBuffer = sb;
+            ni.pRegions = &reg;
+            de->next_CmdCopyBufferToImage2(cb, &ni);
+            continue;
+        }
         if (!r || !bc_record_region(r, info->srcBuffer, &e, reg.bufferOffset, reg.bufferRowLength,
                                     reg.bufferImageHeight, reg.imageExtent,
                                     reg.imageSubresource.layerCount, &sb, &so)) {
@@ -1091,14 +1159,6 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkCmdCopyBufferToImage2(
     }
 }
 
-static void bc_check_image_copy(VkImage src, VkImage dst)
-{
-    EmuImage a, b;
-    int ea = emu_image_lookup(src, &a), eb = emu_image_lookup(dst, &b);
-    if (ea != eb)
-        BC_LOG_ONCE(l_cpy, "BC emu: copy between BC and non-BC image (unsupported, result wrong)\n");
-}
-
 static VKAPI_ATTR void VKAPI_CALL compat_vkCmdCopyImage(
     VkCommandBuffer cb, VkImage src, VkImageLayout sl, VkImage dst, VkImageLayout dl,
     uint32_t count, const VkImageCopy *regions)
@@ -1106,7 +1166,13 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkCmdCopyImage(
     DeviceEntry *de = get_device_entry(cb);
     if (!de || !de->next_CmdCopyImage)
         return;
-    bc_check_image_copy(src, dst);
+    EmuImage a, b;
+    int ea = emu_image_lookup(src, &a), eb = emu_image_lookup(dst, &b);
+    if (!ea && eb && count > 0 && regions &&
+        bc_gpu_copy_nonbc_to_bc(de, cb, src, sl, dst, dl, &b, count, regions))
+        return;
+    if (ea != eb)
+        BC_LOG_ONCE(l_cpy, "BC emu: copy between BC and non-BC image (unsupported, result wrong)\n");
     de->next_CmdCopyImage(cb, src, sl, dst, dl, count, regions);
 }
 
@@ -1115,7 +1181,31 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkCmdCopyImage2(VkCommandBuffer cb, con
     DeviceEntry *de = get_device_entry(cb);
     if (!de || !de->next_CmdCopyImage2)
         return;
-    bc_check_image_copy(info->srcImage, info->dstImage);
+    EmuImage a, b;
+    int ea = emu_image_lookup(info->srcImage, &a), eb = emu_image_lookup(info->dstImage, &b);
+    if (!ea && eb && info->regionCount > 0 && info->pRegions) {
+        VkImageCopy stack_r[16];
+        VkImageCopy *tmp = info->regionCount <= 16
+            ? stack_r : (VkImageCopy *)malloc(info->regionCount * sizeof(VkImageCopy));
+        if (tmp) {
+            for (uint32_t i = 0; i < info->regionCount; i++) {
+                tmp[i].srcSubresource = info->pRegions[i].srcSubresource;
+                tmp[i].srcOffset = info->pRegions[i].srcOffset;
+                tmp[i].dstSubresource = info->pRegions[i].dstSubresource;
+                tmp[i].dstOffset = info->pRegions[i].dstOffset;
+                tmp[i].extent = info->pRegions[i].extent;
+            }
+            int ok = bc_gpu_copy_nonbc_to_bc(de, cb, info->srcImage, info->srcImageLayout,
+                                             info->dstImage, info->dstImageLayout, &b,
+                                             info->regionCount, tmp);
+            if (tmp != stack_r)
+                free(tmp);
+            if (ok)
+                return;
+        }
+    }
+    if (ea != eb)
+        BC_LOG_ONCE(l_cpy2, "BC emu: copy between BC and non-BC image (unsupported, result wrong)\n");
     de->next_CmdCopyImage2(cb, info);
 }
 
@@ -1698,13 +1788,28 @@ static void bc_emu_init_device(DeviceEntry *slot, PFN_vkGetDeviceProcAddr gdpa, 
 #define GDPA(field, type, name) slot->field = (type)gdpa(dev, name)
 #define GDPA2(field, type, n1, n2) do { slot->field = (type)gdpa(dev, n1); if (!slot->field) slot->field = (type)gdpa(dev, n2); } while (0)
     pthread_mutex_init(&slot->stage_lock, NULL);
+    pthread_mutex_init(&slot->bc_gpu_lock, NULL);
     slot->free_chunks = NULL;
     slot->free_bytes = 0;
+    slot->compute_qfam_mask = 0;
     if (ie) {
         PFN_vkGetPhysicalDeviceMemoryProperties gmp =
             (PFN_vkGetPhysicalDeviceMemoryProperties)ie->next_gipa(ie->instance, "vkGetPhysicalDeviceMemoryProperties");
         if (gmp)
             gmp(pd, &slot->memprops);
+        PFN_vkGetPhysicalDeviceQueueFamilyProperties gqfp =
+            (PFN_vkGetPhysicalDeviceQueueFamilyProperties)ie->next_gipa(ie->instance, "vkGetPhysicalDeviceQueueFamilyProperties");
+        if (gqfp) {
+            uint32_t qcnt = 0;
+            gqfp(pd, &qcnt, NULL);
+            if (qcnt > 0 && qcnt <= 32) {
+                VkQueueFamilyProperties qprops[32];
+                gqfp(pd, &qcnt, qprops);
+                for (uint32_t qi = 0; qi < qcnt; qi++)
+                    if (qprops[qi].queueFlags & VK_QUEUE_COMPUTE_BIT)
+                        slot->compute_qfam_mask |= (1u << qi);
+            }
+        }
     }
     GDPA(next_CreateImage, PFN_vkCreateImage, "vkCreateImage");
     GDPA(next_GetImageMemoryRequirements, PFN_vkGetImageMemoryRequirements, "vkGetImageMemoryRequirements");
@@ -1736,9 +1841,22 @@ static void bc_emu_init_device(DeviceEntry *slot, PFN_vkGetDeviceProcAddr gdpa, 
     GDPA(next_ResetCommandPool, PFN_vkResetCommandPool, "vkResetCommandPool");
     GDPA(next_DestroyCommandPool, PFN_vkDestroyCommandPool, "vkDestroyCommandPool");
     GDPA(next_CmdExecuteCommands, PFN_vkCmdExecuteCommands, "vkCmdExecuteCommands");
-    GDPA2(next_CmdBeginRendering, PFN_vkCmdBeginRendering, "vkCmdBeginRendering", "vkCmdBeginRenderingKHR");
+    GDPA(next_CmdBeginRendering, PFN_vkCmdBeginRendering, "vkCmdBeginRendering");
+    if (!slot->next_CmdBeginRendering)
+        GDPA(next_CmdBeginRendering, PFN_vkCmdBeginRendering, "vkCmdBeginRenderingKHR");
     GDPA2(next_CmdEndRendering, PFN_vkCmdEndRendering, "vkCmdEndRendering", "vkCmdEndRenderingKHR");
     GDPA(next_QueueWaitIdle, PFN_vkQueueWaitIdle, "vkQueueWaitIdle");
+    GDPA(next_CreatePipelineLayout, PFN_vkCreatePipelineLayout, "vkCreatePipelineLayout");
+    GDPA(next_DestroyPipelineLayout, PFN_vkDestroyPipelineLayout, "vkDestroyPipelineLayout");
+    GDPA(next_DestroyPipeline, PFN_vkDestroyPipeline, "vkDestroyPipeline");
+    GDPA(next_CreateCommandPool, PFN_vkCreateCommandPool, "vkCreateCommandPool");
+    GDPA(next_CmdBindPipeline, PFN_vkCmdBindPipeline, "vkCmdBindPipeline");
+    GDPA(next_CmdBindDescriptorSets, PFN_vkCmdBindDescriptorSets, "vkCmdBindDescriptorSets");
+    GDPA2(next_CmdBindDescriptorSets2, PFN_vkCmdBindDescriptorSets2, "vkCmdBindDescriptorSets2", "vkCmdBindDescriptorSets2KHR");
+    GDPA(next_CmdPushConstants, PFN_vkCmdPushConstants, "vkCmdPushConstants");
+    GDPA2(next_CmdPushConstants2, PFN_vkCmdPushConstants2, "vkCmdPushConstants2", "vkCmdPushConstants2KHR");
+    GDPA(next_CmdDispatch, PFN_vkCmdDispatch, "vkCmdDispatch");
+    GDPA(next_CmdPipelineBarrier, PFN_vkCmdPipelineBarrier, "vkCmdPipelineBarrier");
 #undef GDPA
 #undef GDPA2
 }
@@ -1746,6 +1864,7 @@ static void bc_emu_init_device(DeviceEntry *slot, PFN_vkGetDeviceProcAddr gdpa, 
 static void bc_emu_destroy_device(DeviceEntry *de)
 {
     bcc_report(1);
+    bc_gpu_destroy_device(de);
     pthread_mutex_lock(&de->stage_lock);
     StageChunk *c = de->free_chunks;
     de->free_chunks = NULL;
@@ -1791,6 +1910,17 @@ static PFN_vkVoidFunction bc_emu_device_proc(DeviceEntry *de, const char *pName)
     BC_HOOK("vkBindBufferMemory2", next_BindBufferMemory2, compat_vkBindBufferMemory2);
     BC_HOOK("vkBindBufferMemory2KHR", next_BindBufferMemory2, compat_vkBindBufferMemory2);
     BC_HOOK("vkDestroyBuffer", next_DestroyBuffer, compat_vkDestroyBuffer);
+    if (bc_gpu_enabled()) {
+        BC_HOOK("vkCreateBuffer", next_CreateBuffer, compat_vkCreateBuffer);
+        BC_HOOK("vkCreateCommandPool", next_CreateCommandPool, compat_vkCreateCommandPool);
+        BC_HOOK("vkCmdBindPipeline", next_CmdBindPipeline, compat_vkCmdBindPipeline);
+        BC_HOOK("vkCmdBindDescriptorSets", next_CmdBindDescriptorSets, compat_vkCmdBindDescriptorSets);
+        BC_HOOK("vkCmdBindDescriptorSets2", next_CmdBindDescriptorSets2, compat_vkCmdBindDescriptorSets2);
+        BC_HOOK("vkCmdBindDescriptorSets2KHR", next_CmdBindDescriptorSets2, compat_vkCmdBindDescriptorSets2);
+        BC_HOOK("vkCmdPushConstants", next_CmdPushConstants, compat_vkCmdPushConstants);
+        BC_HOOK("vkCmdPushConstants2", next_CmdPushConstants2, compat_vkCmdPushConstants2);
+        BC_HOOK("vkCmdPushConstants2KHR", next_CmdPushConstants2, compat_vkCmdPushConstants2);
+    }
     BC_HOOK("vkAllocateCommandBuffers", next_AllocateCommandBuffers, compat_vkAllocateCommandBuffers);
     BC_HOOK("vkFreeCommandBuffers", next_FreeCommandBuffers, compat_vkFreeCommandBuffers);
     BC_HOOK("vkBeginCommandBuffer", next_BeginCommandBuffer, compat_vkBeginCommandBuffer);

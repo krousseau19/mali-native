@@ -53,10 +53,18 @@ around driver crashes observed on the Mali-G925. Inspired by Sky1-Linux's
 
 ### BC texture emulation (`MALI_COMPAT_EMULATE_BC=1`)
 Mali has no BCn (`textureCompressionBC = false`), which DXVK and DX12 games require.
-- The layer reports BC1..BC7 and creates the images in another format. Each
-  `vkCmdCopyBufferToImage` into a BC image is redirected to a layer buffer that is filled at
-  `vkQueueSubmit` by decoding the source on the CPU (unified memory: upload buffers are
-  readable). Decoder: `bcdec.h`.
+- The layer reports BC1..BC7 and creates the images in another format.
+  - **`MALI_COMPAT_BC_GPU_DECODE=1`** (default when `BC_TRANSCODE=0`): `vkCmdCopyBufferToImage(2)`
+    and non-BC → BC `vkCmdCopyImage(2)` for BC1–BC5 and BC7 dispatch a bit-exact Mali compute
+    shader (`bc_decode.comp`, via `VK_KHR_push_descriptor`) into a 256B-aligned staging slice and
+    copy to the image, preserving AFBC (no `STORAGE_BIT` added to images) and any bound compute
+    state. Works on `DEVICE_LOCAL` source buffers with 0 ms CPU stall in `vkQueueSubmit`.
+    `MALI_COMPAT_BC_GPU_DECODE=0` falls back to CPU decode (`bcdec.h`, compiled with `-fsigned-char`
+    so `BC4_SNORM`/`BC5_SNORM` sign-extend properly on ARM64); BC6H and command buffers that
+    already used compute push descriptors also fall back to CPU decode automatically.
+  - Otherwise (`BC_TRANSCODE=1` or CPU fallback): `vkCmdCopyBufferToImage` is redirected to a
+    layer staging buffer filled at `vkQueueSubmit` by decoding/transcoding the source on the CPU
+    (unified memory: upload buffers are readable). Decoder: `bcdec.h`.
 - `MALI_COMPAT_BC_TRANSCODE=1` (default in `mali-vkd3d`): transcoded to Mali-native
   compressed formats with etcpak instead of decompressed (same 4x4 blocks, ~4x less memory):
   BC1 -> ETC2 RGB, BC1A/BC2/BC3/BC7 -> ETC2 RGBA, BC4 -> EAC R11, BC5 -> EAC RG11.
@@ -80,8 +88,8 @@ Mali has no BCn (`textureCompressionBC = false`), which DXVK and DX12 games requ
 - On CPUs with cores of different sizes (`/sys/.../cpu_capacity`), the helper threads avoid
   the most powerful core(s), left to the game's own threads; this process only, nothing
   system-wide. `MALI_COMPAT_BC_AFFINITY=0` disables it.
-- Limitations (logged once): reading back a BC image, copies between BC and non-BC images,
-  non-BC views of BC images.
+- Limitations (logged once): reading back a BC image, BC → non-BC image copies (non-BC → BC
+  copies are decoded on GPU when `BC_GPU_DECODE=1` and `BC_TRANSCODE=0`), non-BC views of BC images.
 - Submits blocked > 30 ms are logged as `mali-compat: BC STALL hh:mm:ss X ms, N jobs, M Mtexels`.
 
 ### Stability and memory (opt-in, enabled by `mali-vkd3d`)
@@ -100,6 +108,7 @@ Mali has no BCn (`textureCompressionBC = false`), which DXVK and DX12 games requ
 | Variable | Effect |
 |---|---|
 | `MALI_COMPAT_FAULT_REPORT=1` | enables `VK_EXT_device_fault`; on the first DEVICE_LOST writes libmali's report (faulting addresses, vendor fault codes) to `/tmp/mali-compat-fault.log` |
+| `MALI_COMPAT_FAKE_CACHED_COHERENT=1` | advertises `HOST_CACHED` on the `HOST_COHERENT` memory type (required by vkd3d-proton >= 3.2); with `MALI_COMPAT_DEBUG=1`, `MEM` reports log coherent-type allocation counts/bytes |
 | `MALI_COMPAT_EXIT_ON_DEVICE_LOST=1` | DEVICE_LOST detected in submits, waits, fence/semaphore queries: kills the process after `MALI_COMPAT_EXIT_DELAY_MS` (3000) instead of running on a dead GPU |
 | `MALI_COMPAT_CRASHLOG=1` | SIGSEGV inside `vkCreateGraphicsPipelines` -> `/tmp/mali-compat-crash.log` + faulty SPIR-V `/tmp/mali-crash-*.spv` |
 | `MALI_COMPAT_STALL_MS=N` | logs every `vkQueueSubmit` / GPU wait blocked >= N ms, split into BC work / in-flight throttle / libmali (`stall.inc.c`). `FRAME gap` lines: long intervals between presents. Works in both layer orders: when the WSI layer is above this one (Steam games) its presents arrive as command-buffer-less submits; when it is below (`mali-vk`), `vkQueuePresentKHR` is intercepted (only while this variable is set) |
@@ -114,6 +123,7 @@ tools/run-tests.sh           # uses build/ if present
 `tools/lib.sh`) into a static archive and links the C layer with static libstdc++. Also
 needed: bcdec (`80859ed`, cloned the same way) and the `xxhash` package (header only). Files: `mali_compat_layer.c` (main; includes the others),
 `bc_emu.inc.c` (BC emulation, memory accounting / heap cap / tail padding),
+`bc_gpu.inc.c` + `bc_decode.comp` (GPU compute BC1–BC5/BC7 decoder),
 `bc_cache.inc.c` (disk cache of transcoded textures, xxHash), `u64map.inc.c`
 (hash map), `noatt.inc.c` (attachment-less pass clamp), `fault.inc.c` (GPU fault report),
 `clip_emu.inc.c` (ClipDistance rewrite), `stall.inc.c` (stall diagnostics), `etc_wrap.cpp`

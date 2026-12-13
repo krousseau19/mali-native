@@ -18,8 +18,20 @@ for f in "$ETCPAK/ProcessRGB.cpp" "$ETCPAK/Tables.cpp" "$ETCPAK/Dither.cpp" etc_
         -ffile-prefix-map="$ETCPAK"=etcpak -c "$f" -o "$o"
 done
 ar rcs "$B/libetcw.a" "$B/ProcessRGB.o" "$B/Tables.o" "$B/Dither.o" "$B/etc_wrap.o"
+glslc -O bc_decode.comp -o "$B/bc_decode.spv"
+python3 - "$B/bc_decode.spv" "$B/bc_decode_spv.h" <<'PY'
+import struct, sys
+data = open(sys.argv[1], "rb").read()
+assert len(data) % 4 == 0
+words = struct.unpack("<%dI" % (len(data) // 4), data)
+with open(sys.argv[2], "w") as out:
+    out.write("static const uint32_t g_bc_decode_spv[] = {\n")
+    for i in range(0, len(words), 8):
+        out.write("    " + ", ".join("0x%08xu" % w for w in words[i:i+8]) + ",\n")
+    out.write("};\n")
+PY
 rm -f "$B/mali_compat_layer.o" "$B/libVkLayer_mali_compat.so"
-gcc -O2 -Wall -Wextra -fPIC -fvisibility=hidden -I"$VKH/include" -I"$BCDEC" -ffile-prefix-map="$BCDEC/"= -I. -c mali_compat_layer.c -o "$B/mali_compat_layer.o"
+gcc -O2 -Wall -Wextra -fsigned-char -fPIC -fvisibility=hidden -I"$VKH/include" -I"$BCDEC" -I"$B" -ffile-prefix-map="$BCDEC/"= -I. -c mali_compat_layer.c -o "$B/mali_compat_layer.o"
 g++ -shared -fPIC -Wl,--no-undefined -static-libstdc++ -static-libgcc \
     -o "$B/libVkLayer_mali_compat.so" "$B/mali_compat_layer.o" "$B/libetcw.a" -lpthread
 echo "OK $B/libVkLayer_mali_compat.so $(sha256sum "$B/libVkLayer_mali_compat.so" | cut -c1-16)"

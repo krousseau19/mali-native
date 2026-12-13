@@ -364,6 +364,25 @@ typedef struct {
     int fault_reported;
     PFN_vkCreateShaderModule next_CreateShaderModule;
     PFN_vkDestroyShaderModule next_DestroyShaderModule;
+    /* GPU compute BC decode (bc_gpu.inc.c) */
+    PFN_vkCreatePipelineLayout next_CreatePipelineLayout;
+    PFN_vkDestroyPipelineLayout next_DestroyPipelineLayout;
+    PFN_vkDestroyPipeline next_DestroyPipeline;
+    PFN_vkCreateCommandPool next_CreateCommandPool;
+    PFN_vkCmdBindPipeline next_CmdBindPipeline;
+    PFN_vkCmdBindDescriptorSets next_CmdBindDescriptorSets;
+    PFN_vkCmdBindDescriptorSets2 next_CmdBindDescriptorSets2;
+    PFN_vkCmdPushConstants next_CmdPushConstants;
+    PFN_vkCmdPushConstants2 next_CmdPushConstants2;
+    PFN_vkCmdDispatch next_CmdDispatch;
+    PFN_vkCmdPipelineBarrier next_CmdPipelineBarrier;
+    pthread_mutex_t bc_gpu_lock;
+    int bc_gpu_state;
+    VkDescriptorSetLayout bc_gpu_dsl;
+    VkPipelineLayout bc_gpu_pl;
+    VkPipeline bc_gpu_pipe;
+    uint32_t compute_qfam_mask;
+
     /* persistent driver pipeline cache (MALI_COMPAT_PIPELINE_CACHE) */
     PFN_vkCreateComputePipelines next_CreateComputePipelines;
     PFN_vkCreatePipelineCache next_CreatePipelineCache;
@@ -1420,10 +1439,11 @@ static int rb2_requested_access2(const void *chain_a, const void *chain_b)
     return 0;
 }
 
-static int driver_supports_device_fault(
+static int driver_supports_device_ext(
     PFN_vkGetInstanceProcAddr next_gipa,
     VkInstance inst,
-    VkPhysicalDevice physicalDevice)
+    VkPhysicalDevice physicalDevice,
+    const char *ext_name)
 {
     PFN_vkEnumerateDeviceExtensionProperties next_enum =
         (PFN_vkEnumerateDeviceExtensionProperties)next_gipa(inst, "vkEnumerateDeviceExtensionProperties");
@@ -1441,14 +1461,22 @@ static int driver_supports_device_fault(
     er = next_enum(physicalDevice, NULL, &cnt, exts);
     if (er == VK_SUCCESS || er == VK_INCOMPLETE) {
         for (uint32_t i = 0; i < cnt; i++) {
-            if (strcmp(exts[i].extensionName, "VK_EXT_device_fault") == 0) {
+            if (strcmp(exts[i].extensionName, ext_name) == 0) {
                 has_ext = 1;
                 break;
             }
         }
     }
     free(exts);
-    if (!has_ext)
+    return has_ext;
+}
+
+static int driver_supports_device_fault(
+    PFN_vkGetInstanceProcAddr next_gipa,
+    VkInstance inst,
+    VkPhysicalDevice physicalDevice)
+{
+    if (!driver_supports_device_ext(next_gipa, inst, physicalDevice, "VK_EXT_device_fault"))
         return 0;
 
     PFN_vkGetPhysicalDeviceFeatures2 next_feat2 =
@@ -1504,7 +1532,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateDevice(
     const char **filtered_exts = NULL;
     if (pCreateInfo->enabledExtensionCount > 0 && pCreateInfo->ppEnabledExtensionNames) {
         filtered_exts = (const char **)malloc(
-            (pCreateInfo->enabledExtensionCount + 1) * sizeof(const char *));
+            (pCreateInfo->enabledExtensionCount + 2) * sizeof(const char *));
         uint32_t out_cnt = 0;
         int khr_div_requested = 0;
         for (uint32_t i = 0; i < pCreateInfo->enabledExtensionCount; i++)
@@ -1532,6 +1560,22 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateDevice(
         mod_ci.enabledExtensionCount = out_cnt;
         mod_ci.ppEnabledExtensionNames = filtered_exts;
     }
+    /* Inject VK_KHR_push_descriptor for GPU compute BC decode when enabled and supported */
+    if (emu_bc_enabled() && bc_gpu_enabled()) {
+        int have_pd = 0;
+        for (uint32_t i = 0; i < mod_ci.enabledExtensionCount; i++)
+            if (strcmp(mod_ci.ppEnabledExtensionNames[i], VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME) == 0)
+                have_pd = 1;
+        if (!have_pd && driver_supports_device_ext(next_gipa, inst, physicalDevice, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME)) {
+            if (!filtered_exts) {
+                filtered_exts = (const char **)malloc(2 * sizeof(const char *));
+                mod_ci.enabledExtensionCount = 0;
+                mod_ci.ppEnabledExtensionNames = filtered_exts;
+            }
+            if (filtered_exts)
+                filtered_exts[mod_ci.enabledExtensionCount++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
+        }
+    }
     /* MALI_COMPAT_FAULT_REPORT=1: enable VK_EXT_device_fault to dump libmali's fault report on DEVICE_LOST */
     VkPhysicalDeviceFaultFeaturesEXT fault_feat = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
     int want_fault = 0;
@@ -1550,7 +1594,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkCreateDevice(
                 for (uint32_t i = 0; i < mod_ci.enabledExtensionCount; i++)
                     if (strcmp(mod_ci.ppEnabledExtensionNames[i], "VK_EXT_device_fault") == 0) have = 1;
                 if (!filtered_exts) {
-                    filtered_exts = (const char **)malloc(sizeof(const char *));
+                    filtered_exts = (const char **)malloc(2 * sizeof(const char *));
                     mod_ci.enabledExtensionCount = 0;
                     mod_ci.ppEnabledExtensionNames = filtered_exts;
                 }
@@ -2062,6 +2106,9 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkCmdPushDescriptorSetKHR(
     if (!de || !de->next_CmdPushDescriptorSetKHR)
         return;
 
+    if (pipelineBindPoint == VK_PIPELINE_BIND_POINT_COMPUTE)
+        bc_gpu_mark_comp_push_desc(commandBuffer);
+
     if (!de->dummy_ready || descriptorWriteCount == 0 ||
         !writes_need_patch(descriptorWriteCount, pDescriptorWrites)) {
         de->next_CmdPushDescriptorSetKHR(commandBuffer, pipelineBindPoint, layout, set,
@@ -2217,6 +2264,8 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkCmdPushDescriptorSetWithTemplateKHR(
     if (!de || !de->next_CmdPushDescriptorSetWithTemplateKHR)
         return;
 
+    bc_gpu_mark_comp_push_desc(commandBuffer);
+
     if (!de->dummy_ready) {
         de->next_CmdPushDescriptorSetWithTemplateKHR(commandBuffer, descriptorUpdateTemplate,
                                                      layout, set, pData);
@@ -2346,6 +2395,9 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkCmdPushDescriptorSet2(
     if (!de || !de->next_CmdPushDescriptorSet2)
         return;
 
+    if (pPushDescriptorSetInfo && (pPushDescriptorSetInfo->stageFlags & VK_SHADER_STAGE_COMPUTE_BIT))
+        bc_gpu_mark_comp_push_desc(commandBuffer);
+
     if (!de->dummy_ready || !pPushDescriptorSetInfo ||
         pPushDescriptorSetInfo->descriptorWriteCount == 0 ||
         !writes_need_patch(pPushDescriptorSetInfo->descriptorWriteCount,
@@ -2378,6 +2430,8 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkCmdPushDescriptorSetWithTemplate2(
     DeviceEntry *de = get_device_entry(commandBuffer);
     if (!de || !de->next_CmdPushDescriptorSetWithTemplate2)
         return;
+
+    bc_gpu_mark_comp_push_desc(commandBuffer);
 
     if (!de->dummy_ready || !pPushDescriptorSetWithTemplateInfo) {
         de->next_CmdPushDescriptorSetWithTemplate2(commandBuffer, pPushDescriptorSetWithTemplateInfo);

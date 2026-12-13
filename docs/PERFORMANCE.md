@@ -15,11 +15,12 @@ read of that memory.
 | Default | Why | Back to the previous behaviour |
 |---|---|---|
 | X11 SHM path (Steam games): swapchain images in HOST_CACHED memory, invalidated before the copy (`wsi/chromeos-shm-cached.patch`) | the CPU copies every presented frame; from cached memory that copy is several times faster | `WSI_SHM_COHERENT=1` |
-| BC emulation: each texture's BC source copied to cached RAM before decoding | decoding in place reads the game's uncached upload heap (BC3 2048^2: tens of ms instead of a few) | `MALI_COMPAT_BC_SRC_COPY=0` |
+| BC emulation (uncompressed, `BC_TRANSCODE=0`): BC1–BC5 and BC7 decoded on Mali GPU via compute shader (`compat-layer/bc_decode.comp`) | eliminates the `vkQueueSubmit` CPU stall (31 ms -> 0 ms for 16× BC3 2048^2) and handles `DEVICE_LOCAL` source buffers and non-BC → BC `vkCmdCopyImage` | `MALI_COMPAT_BC_GPU_DECODE=0` |
+| BC emulation (CPU path / transcoding): each texture's BC source copied to cached RAM before decoding | decoding in place reads the game's uncached upload heap (BC3 2048^2: tens of ms instead of a few) | `MALI_COMPAT_BC_SRC_COPY=0` |
 | BC emulation: big textures split into bands of 16 block rows spread over the helper threads | one big texture otherwise keeps one thread busy while the others wait | `MALI_COMPAT_BC_BAND_ROWS=0` |
 | BC -> ETC2 transcoding results kept in a disk cache (`compat-layer/bc_cache.inc.c`) | games upload the same textures each time an area loads; a hit is a file copy instead of a transcode inside `vkQueueSubmit` | `MALI_COMPAT_BC_CACHE=0` |
 | BC helper threads avoid the biggest core (big.LITTLE, from `cpu_capacity`) | leaves that core to the game; transcoding time unchanged | `MALI_COMPAT_BC_AFFINITY=0` |
-| `mali-dxvk` decompresses BC textures (`BC_TRANSCODE=0`), `mali-vkd3d` transcodes to ETC2 | decompressing is several times faster to load, transcoding uses ~4x less memory | `MALI_COMPAT_BC_TRANSCODE=0/1` |
+| `mali-dxvk` decompresses BC textures (`BC_TRANSCODE=0`, GPU compute decode), `mali-vkd3d` transcodes to ETC2 | GPU decompressing has 0 ms submit stall, transcoding uses ~4x less memory | `MALI_COMPAT_BC_TRANSCODE=0/1` |
 
 ## Tried and rejected
 - **Two X11 Presents in flight in the SHM presenter**: no difference (`wsi/tests/pacing_test`,

@@ -38,12 +38,14 @@ CC="gcc -O1 -I$VKH/include -I$BCDEC -I$REPO/compat-layer"
   set -e
   ensure_vkh
   ensure_bcdec
-  $CC -o "$B/bc_test" "$T/bc/bc_test.c" -lvulkan -lm
+  $CC -fsigned-char -o "$B/bc_test" "$T/bc/bc_test.c" -lvulkan -lm
+  $CC -fsigned-char -o "$B/bc_imgcopy_test" "$T/bc/bc_imgcopy_test.c" -lvulkan -lm
   $CC -o "$B/clip_gpu_test" "$T/clip/clip_gpu_test.c" -lvulkan -lm
   $CC -o "$B/desc_test" "$T/desc/desc_test.c" -lvulkan -lm
   $CC -o "$B/noatt_test" "$T/noatt/noatt_test.c" -lvulkan -lm
   $CC -o "$B/cached_readback_test" "$REPO/wsi/tests/cached_readback_test.c" -lvulkan
   $CC -o "$B/pacing_test" "$REPO/wsi/tests/pacing_test.c" -lvulkan -lxcb
+  $CC -o "$B/present_wait_test" "$REPO/wsi/tests/present_wait_test.c" -lvulkan -lxcb
   cd "$B"
   spirv-as "$T/clip/vs.spvasm" -o vs.vert.spv
   spirv-as "$T/clip/fs_read.spvasm" -o fs_read.frag.spv
@@ -82,6 +84,7 @@ check wsi-mtk-gem     '^done$'                                     sh -c "$VK WS
 fi
 check wsi-shm-noalloc '^done$'                                     sh -c "$VK WSI_ALLOCATOR=none vkcube --wsi xcb --c 60 && echo done"
 check wsi-cached-readback 'wrong frames -> OK$'                               $VK "$B/cached_readback_test" 200
+check wsi-present-wait    'presents waited -> OK$'                            $VK "$B/present_wait_test" 10
 # X11 SHM path (Steam games): frames of 12-18 ms (avg 15) must still give a steady 60 FPS
 if [ $PACING = 1 ]; then
 check shm-pacing      '= (59|60)\.[0-9] FPS'                  $VK "$B/pacing_test" 600 12 18
@@ -93,6 +96,8 @@ check vkmark-fifo     'FPS: (5[0-9]|6[0-9]|7[0-9])\b'           $VK vkmark -p fi
 check zink-egl        'renderer: zink.*Mali'               $VK LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink MALI_ZINK_KOPPER_WAYLAND=1 eglinfo -B
 check zink-glx        'OpenGL renderer string: zink.*Mali' env MALI_VK="$B/mali-vk-test" sh "$MALI_GL_BIN" glxinfo -B
 check bc-decode       'RESULT: ALL OK'                          $VK MALI_COMPAT_EMULATE_BC=1 MALI_COMPAT_BC_TRANSCODE=0 ./bc_test
+check bc-decode-cpu   'RESULT: ALL OK'                          $VK MALI_COMPAT_EMULATE_BC=1 MALI_COMPAT_BC_TRANSCODE=0 MALI_COMPAT_BC_GPU_DECODE=0 ./bc_test
+check bc-imgcopy-gpu  'RESULT: ALL OK'                          $VK MALI_COMPAT_EMULATE_BC=1 MALI_COMPAT_BC_TRANSCODE=0 ./bc_imgcopy_test
 for m in A B C; do
 check clip-$m         "\[$m\] 0/4096 pixels wrong"              $VK MALI_COMPAT_EMULATE_CLIP=1 ./clip_gpu_test $m
 done
