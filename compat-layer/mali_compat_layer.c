@@ -1173,8 +1173,11 @@ static VKAPI_ATTR void VKAPI_CALL compat_vkGetPhysicalDeviceProperties(
      * (VK_KHR_wayland_surface zero-copy DMA-BUF) on compositors without
      * wl_drm/dmabuf-v4 (such as ChromeOS exo), Zink's zink_get_cpu_device_type()
      * queries vkGetPhysicalDeviceProperties (1.0) looking for CPU type while
-     * zink_get_physical_device_info() queries vkGetPhysicalDeviceProperties2. */
-    if (env_flag("MALI_ZINK_KOPPER_WAYLAND", 0)) {
+     * zink_get_physical_device_info() queries vkGetPhysicalDeviceProperties2.
+     * Require LIBGL_ALWAYS_SOFTWARE=1 as well so global MALI_ZINK_KOPPER_WAYLAND=1
+     * (e.g. from Chard's .bashrc) never spoofs native Vulkan / DXVK / vkd3d apps
+     * into seeing a CPU device. */
+    if (env_flag("MALI_ZINK_KOPPER_WAYLAND", 0) && env_flag("LIBGL_ALWAYS_SOFTWARE", 0)) {
         pProperties->deviceType = VK_PHYSICAL_DEVICE_TYPE_CPU;
         COMPAT_LOG("spoofed vkGetPhysicalDeviceProperties deviceType=CPU for Zink Kopper\n");
     }

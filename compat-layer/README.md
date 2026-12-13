@@ -31,7 +31,8 @@ around driver crashes observed on the Mali-G925. Inspired by Sky1-Linux's
 - **Zink Kopper on exo** (`MALI_ZINK_KOPPER_WAYLAND=1`, set by `mali-gl`): exo has no
   `wl_drm`/dmabuf feedback v4, so Mesa EGL falls back to its swrast Wayland path; with
   `LIBGL_ALWAYS_SOFTWARE=1 MESA_LOADER_DRIVER_OVERRIDE=zink` that path keeps Zink + Kopper
-  (real Vulkan swapchain). The layer reports `deviceType=CPU` only through
+  (real Vulkan swapchain). Only when both `MALI_ZINK_KOPPER_WAYLAND=1` and
+  `LIBGL_ALWAYS_SOFTWARE=1` are set, the layer reports `deviceType=CPU` through
   `vkGetPhysicalDeviceProperties` (1.0) to pass Zink's device check, and the real
   `INTEGRATED_GPU` elsewhere.
 
