@@ -47,6 +47,9 @@ exec env "${XWL_ENV[@]}" sommelier \
     # Disable Steam Fossilize implicit Vulkan layer (it interferes with
     # vulkan-wsi-layer VkSurfaceKHR wrapping -> VK_ERROR_OUT_OF_HOST_MEMORY).
     export DISABLE_VK_LAYER_VALVE_steam_fossilize_1=1
+    # Keep FEX disk cache off for Steam helper processes too (e.g. iscriptevaluator.exe
+    # runs outside the per-game wrappers and can deadlock on a corrupt cache after a kill).
+    export FEX_DISKCACHE="${FEX_DISKCACHE:-0}"
     unset VN_DEBUG
     export PRESSURE_VESSEL_BWRAP=/usr/local/bubblepatch/bin/bwrap
     export PRESSURE_VESSEL_FILESYSTEMS_RW=/run/chrome/virgl_test_server:/run/chrome/wayland-0

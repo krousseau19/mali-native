@@ -23,7 +23,8 @@ unset PROTON_NO_D3D12
 
 # Do NOT enable MALI_COMPAT_ZINK_SAFE: vkd3d-proton requires dynamic rendering and maintenance6.
 export MALI_COMPAT_ZINK_SAFE=0
-export MALI_COMPAT_MAX_INFLIGHT="${MALI_COMPAT_MAX_INFLIGHT:-3}"
+# DX12 games submit 15-50 small batches per frame; 16 avoids mid-frame CPU/GPU stalls while still bounding loading bursts.
+export MALI_COMPAT_MAX_INFLIGHT="${MALI_COMPAT_MAX_INFLIGHT:-16}"
 # Required by vkd3d-proton (libmali lacks 1B texel alignment, robustness2, and HOST_CACHED|HOST_COHERENT).
 export MALI_COMPAT_FAKE_TEXEL_ALIGN=1
 export MALI_COMPAT_FAKE_ROBUSTNESS2=1
@@ -38,6 +39,14 @@ export MALI_COMPAT_FAULT_REPORT="${MALI_COMPAT_FAULT_REPORT:-1}"
 # Pre-fill new descriptor sets with null descriptors (unwritten slots fault on Mali).
 export MALI_COMPAT_INIT_DESCRIPTORS="${MALI_COMPAT_INIT_DESCRIPTORS:-1}"
 export VKD3D_FEATURE_LEVEL="${VKD3D_FEATURE_LEVEL:-12_0}"
+# libmali exposes mobile RT (maxRayRecursionDepth=1, missing RTAS VBO format 91);
+# keep DX12 games on raster paths by default (MALI_VKD3D_NODXR=0 to re-enable DXR).
+if [ "${MALI_VKD3D_NODXR:-1}" = 1 ]; then
+    case ",${VKD3D_CONFIG:-}," in
+        *,nodxr,*|*,dxr,*|*,dxr11,*|*,dxr12,*) ;;
+        *) export VKD3D_CONFIG="${VKD3D_CONFIG:+$VKD3D_CONFIG,}nodxr" ;;
+    esac
+fi
 
 # Keep DXVK's dxgi.dll (required by vkd3d-proton) and emulate Clip/CullDistance.
 export MALI_COMPAT_EMULATE_CLIP=1

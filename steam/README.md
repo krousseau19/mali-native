@@ -60,11 +60,13 @@ values win over the launch options (`MALI_GAME_ENV_FILE=<file>` picks another fi
   `explorer.exe` still uses virgl; without it the game window never appears).
 - Keeps DXVK's `dxgi.dll`: vkd3d-proton creates swapchains only through DXVK's
   `IDXGIVkSwapChainFactory`.
-- `VKD3D_FEATURE_LEVEL=12_0` (vkd3d-proton caps Mali at 11_0).
+- `VKD3D_FEATURE_LEVEL=12_0` (vkd3d-proton caps Mali at 11_0) and `VKD3D_CONFIG=nodxr`
+  (`MALI_VKD3D_NODXR=0` re-enables hardware DXR; `libmali`'s mobile RT has `maxRayRecursionDepth=1`
+  and lacks RTAS VBO format 91).
 - Enables in the compat layer: `FAKE_TEXEL_ALIGN`, `FAKE_ROBUSTNESS2`,
   `EMULATE_CLIP` (also reports clip/cull distances), `EMULATE_BC` + `BC_TRANSCODE`, `CLAMP_NOATT`, `INIT_DESCRIPTORS`,
   `FAULT_REPORT`, `EXIT_ON_DEVICE_LOST`, `CRASHLOG`, `HEAP_SIZE_MB` from the memory profile
-  (+ DXVK `dxgi.maxDeviceMemory`), `MEM_PAD_KB=256`, `MAX_INFLIGHT=3`, pipeline cache
+  (+ DXVK `dxgi.maxDeviceMemory`), `MEM_PAD_KB=256`, `MAX_INFLIGHT=16`, pipeline cache
   `~/.cache/mali-compat/pipelines-<AppID>.bin` (`MALI_COMPAT_PIPELINE_CACHE=0` disables).
   `MALI_COMPAT_ZINK_SAFE=0` (vkd3d-proton needs dynamic rendering / maintenance6).
   See `../compat-layer/README.md`; each one can be overridden in the launch options.
@@ -102,6 +104,7 @@ the whole Chromebook down.
 |---|---|---|
 | `MALI_VKD3D_WATERMARK` | 200 / untouched | `vm.watermark_scale_factor` during the game (0 = don't touch) |
 | `MALI_VKD3D_MIN_FREE_KB` | profile / untouched | `vm.min_free_kbytes` during the game (0 = don't touch) |
+| `MALI_VKD3D_PROGRESS_TIMEOUT` | 0 / untouched | Mali CSF `progress_timeout` in GPU cycles during the game, restored at exit (0 = don't touch) |
 | `MALI_VKD3D_PSI_FULL` | 40 | kill the game when `/proc/pressure/memory` "full avg10" >= N % (0 = off)... |
 | `MALI_VKD3D_PSI_SECS` | 5 | ... for N consecutive seconds |
 | `MALI_VKD3D_MINFREE_MB` | profile / 0 | kill below this MemAvailable (compensated for the raised reserve) |

@@ -116,7 +116,7 @@ static int fake_clipcull_enabled(void)
 }
 
 #define MAX_INFLIGHT_QUEUES 8
-#define MAX_INFLIGHT_RING   16
+#define MAX_INFLIGHT_RING   32
 
 static int g_max_inflight = -1;
 static int max_inflight_limit(void)
@@ -3320,15 +3320,21 @@ static VkResult throttle_queue_before_submit(DeviceEntry *de, VkQueue queue, int
     return VK_SUCCESS;
 }
 
+static void throttle_queue_mark_pending(DeviceEntry *de, int qidx, uint32_t slot)
+{
+    if (qidx < 0)
+        return;
+    de->qthrottle[qidx].pending[slot] = 1;
+    de->qthrottle[qidx].next_slot = (slot + 1) % (uint32_t)de->qthrottle[qidx].ring_size;
+}
+
 static void throttle_queue_after_submit(DeviceEntry *de, VkQueue queue, int qidx, uint32_t slot)
 {
     if (qidx < 0)
         return;
     VkFence f = de->qthrottle[qidx].fences[slot];
-    if (de->next_QueueSubmit(queue, 0, NULL, f) == VK_SUCCESS) {
-        de->qthrottle[qidx].pending[slot] = 1;
-        de->qthrottle[qidx].next_slot = (slot + 1) % (uint32_t)de->qthrottle[qidx].ring_size;
-    }
+    if (de->next_QueueSubmit(queue, 0, NULL, f) == VK_SUCCESS)
+        throttle_queue_mark_pending(de, qidx, slot);
 }
 
 /* ---- DEVICE_LOST handling ----
@@ -3474,11 +3480,21 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkQueueSubmit(
     }
     double st_thr = st0 ? st_now_ms() : 0;
 
-    VkResult res = de->next_QueueSubmit(queue, submitCount, pSubmits, fence);
+    VkFence submit_fence = fence;
+    int piggybacked = 0;
+    if (qidx >= 0 && fence == VK_NULL_HANDLE) {
+        submit_fence = de->qthrottle[qidx].fences[slot];
+        piggybacked = 1;
+    }
+
+    VkResult res = de->next_QueueSubmit(queue, submitCount, pSubmits, submit_fence);
     if (st0) st_submit_done(has_cbs, st0, st_bc, st_thr);
 
     if (res == VK_SUCCESS && has_cbs) {
-        throttle_queue_after_submit(de, queue, qidx, slot);
+        if (piggybacked)
+            throttle_queue_mark_pending(de, qidx, slot);
+        else
+            throttle_queue_after_submit(de, queue, qidx, slot);
     } else if (res == VK_ERROR_DEVICE_LOST) {
         device_lost_hit(de, "vkQueueSubmit");
     }
@@ -3511,11 +3527,21 @@ static VKAPI_ATTR VkResult VKAPI_CALL compat_vkQueueSubmit2(
     }
     double st_thr = st0 ? st_now_ms() : 0;
 
-    VkResult res = de->next_QueueSubmit2(queue, submitCount, pSubmits, fence);
+    VkFence submit_fence = fence;
+    int piggybacked = 0;
+    if (qidx >= 0 && fence == VK_NULL_HANDLE) {
+        submit_fence = de->qthrottle[qidx].fences[slot];
+        piggybacked = 1;
+    }
+
+    VkResult res = de->next_QueueSubmit2(queue, submitCount, pSubmits, submit_fence);
     if (st0) st_submit_done(has_cbs, st0, st_bc, st_thr);
 
     if (res == VK_SUCCESS && has_cbs) {
-        throttle_queue_after_submit(de, queue, qidx, slot);
+        if (piggybacked)
+            throttle_queue_mark_pending(de, qidx, slot);
+        else
+            throttle_queue_after_submit(de, queue, qidx, slot);
     } else if (res == VK_ERROR_DEVICE_LOST) {
         device_lost_hit(de, "vkQueueSubmit2");
     }

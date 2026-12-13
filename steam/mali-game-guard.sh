@@ -17,10 +17,14 @@ fi
 # swapping idle pages early. Restored when the game exits. 0 = don't touch.
 WMARK="${MALI_VKD3D_WATERMARK:-200}"
 MINFREEK="${MALI_VKD3D_MIN_FREE_KB:-${MALI_PROFILE_MIN_FREE_KB:-262144}}"   # vm.min_free_kbytes during the game (0 = don't touch)
+PROGTIMO="${MALI_VKD3D_PROGRESS_TIMEOUT:-0}"   # Mali CSF progress_timeout in GPU cycles (0 = don't touch)
+PROGTIMO_SYSFS="${MALI_PROGRESS_TIMEOUT_SYSFS:-/sys/class/misc/mali0/device/progress_timeout}"
+case "$PROGTIMO" in ''|*[!0-9]*) PROGTIMO=0 ;; esac
 # MALI_GUARD_SYSCTL=0 (set by mali-proton): never touch the kernel settings
-if [ "${MALI_GUARD_SYSCTL:-1}" = "0" ]; then WMARK=0; MINFREEK=0; fi
+if [ "${MALI_GUARD_SYSCTL:-1}" = "0" ]; then WMARK=0; MINFREEK=0; PROGTIMO=0; fi
 OLD_WMARK=""
 OLD_MINFREEK=""
+OLD_PROGTIMO=""
 # Original kernel values are saved here BEFORE being changed. If the previous run
 # was killed (ChromeOS session closed, Terminal killed...) the restore never ran:
 # restore the real originals first, otherwise we would take the raised values
@@ -31,18 +35,22 @@ OLD_MINFREEK=""
 SYSCTL_STATE=/tmp/mali-vkd3d.sysctl-orig
 OWN_STATE=0
 if [ -f "$SYSCTL_STATE" ]; then
-    read -r ST_WMARK ST_MINFREEK ST_PID < "$SYSCTL_STATE"
+    read -r ST_WMARK ST_MINFREEK ST_PID ST_PROGTIMO < "$SYSCTL_STATE"
     if [ -n "$ST_PID" ] && [ "$ST_PID" != "$$" ] && kill -0 "$ST_PID" 2>/dev/null; then
         echo "mali-vkd3d: another game run (pid $ST_PID) owns the kernel settings" >> "$LOGFILE.wmark"
     else
         [ -n "$ST_WMARK" ] && sudo -n sh -c "echo $ST_WMARK > /proc/sys/vm/watermark_scale_factor" 2>/dev/null
         [ -n "$ST_MINFREEK" ] && sudo -n sh -c "echo $ST_MINFREEK > /proc/sys/vm/min_free_kbytes" 2>/dev/null
-        echo "mali-vkd3d: previous run did not restore kernel settings -> restored watermark=$ST_WMARK min_free_kbytes=$ST_MINFREEK" >> "$LOGFILE.wmark"
+        [ -n "$ST_PROGTIMO" ] && [ -e "$PROGTIMO_SYSFS" ] && \
+            sudo -n sh -c "echo $ST_PROGTIMO > $PROGTIMO_SYSFS" 2>/dev/null
+        echo "mali-vkd3d: previous run did not restore kernel settings -> restored watermark=$ST_WMARK min_free_kbytes=$ST_MINFREEK${ST_PROGTIMO:+ progress_timeout=$ST_PROGTIMO}" >> "$LOGFILE.wmark"
         rm -f "$SYSCTL_STATE"
     fi
 fi
-if { [ "$WMARK" -gt 0 ] || [ "$MINFREEK" -gt 0 ]; } 2>/dev/null && [ ! -f "$SYSCTL_STATE" ]; then
-    echo "$(cat /proc/sys/vm/watermark_scale_factor) $(cat /proc/sys/vm/min_free_kbytes) $$" > "$SYSCTL_STATE" 2>/dev/null && OWN_STATE=1
+if { [ "$WMARK" -gt 0 ] || [ "$MINFREEK" -gt 0 ] || [ "$PROGTIMO" -gt 0 ]; } 2>/dev/null && [ ! -f "$SYSCTL_STATE" ]; then
+    CUR_PROGTIMO=""
+    [ "$PROGTIMO" -gt 0 ] && [ -r "$PROGTIMO_SYSFS" ] && CUR_PROGTIMO=$(cat "$PROGTIMO_SYSFS" 2>/dev/null)
+    echo "$(cat /proc/sys/vm/watermark_scale_factor) $(cat /proc/sys/vm/min_free_kbytes) $$${CUR_PROGTIMO:+ $CUR_PROGTIMO}" > "$SYSCTL_STATE" 2>/dev/null && OWN_STATE=1
 fi
 # MemAvailable already subtracts the kernel watermarks: raising them lowers it
 # without any real change. Measure that shift so the watchdog can compensate.
@@ -62,6 +70,15 @@ if [ "$MINFREEK" -gt 0 ] 2>/dev/null && sudo -n true 2>/dev/null; then
         echo "mali-vkd3d: vm.min_free_kbytes $OLD_MINFREEK -> $MINFREEK (restored at exit)" >> "$LOGFILE.wmark"
     else
         OLD_MINFREEK=""
+    fi
+fi
+if [ "$PROGTIMO" -gt 0 ] 2>/dev/null && [ -r "$PROGTIMO_SYSFS" ] && sudo -n true 2>/dev/null; then
+    OLD_PROGTIMO=$(cat "$PROGTIMO_SYSFS" 2>/dev/null)
+    if [ -n "$OLD_PROGTIMO" ] && [ "$PROGTIMO" != "$OLD_PROGTIMO" ] && \
+       sudo -n sh -c "echo $PROGTIMO > $PROGTIMO_SYSFS" 2>/dev/null; then
+        echo "mali-vkd3d: mali progress_timeout $OLD_PROGTIMO -> $PROGTIMO (restored at exit)" >> "$LOGFILE.wmark"
+    else
+        OLD_PROGTIMO=""
     fi
 fi
 
@@ -127,6 +144,10 @@ MEMLOG="$LOGFILE.mem"
         fi
         sleep 1
     done
+    if [ -n "$OLD_PROGTIMO" ]; then
+        sudo -n sh -c "echo $OLD_PROGTIMO > $PROGTIMO_SYSFS" 2>/dev/null
+        echo "mali-vkd3d: mali progress_timeout restored to $OLD_PROGTIMO" >> "$LOGFILE.wmark"
+    fi
     if [ -n "$OLD_MINFREEK" ]; then
         sudo -n sh -c "echo $OLD_MINFREEK > /proc/sys/vm/min_free_kbytes" 2>/dev/null
         echo "mali-vkd3d: vm.min_free_kbytes restored to $OLD_MINFREEK" >> "$LOGFILE.wmark"

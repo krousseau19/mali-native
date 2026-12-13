@@ -149,11 +149,15 @@ for p in "15372 large 4096 1200" "7680 medium 2048 800" "3800 small 1024 500"; d
         sh -c "SteamGameId=p$1 MALI_MEM_TOTAL_MB=$1 MALI_VKD3D_LOG=$W/p$1.log MALI_VKD3D_WATERMARK=0 MALI_VKD3D_MIN_FREE_KB=0 $GUARD sh $(WRAP mali-vkd3d) sh -c 'printf \"HEAP=\$MALI_COMPAT_HEAP_SIZE_MB DXVK=\$DXVK_CONFIG \"; sleep 2 & wait'; sleep 1; cat $W/p$1.log.wmark | tr '\\n' ' '"
 done
 # separate wrappers: DX9-11 (mali-dxvk) and DX12 (mali-vkd3d) keep their own defaults
-SHOWENV='printf "INFLIGHT=$MALI_COMPAT_MAX_INFLIGHT TRANSCODE=$MALI_COMPAT_BC_TRANSCODE FL=$VKD3D_FEATURE_LEVEL TEXEL=$MALI_COMPAT_FAKE_TEXEL_ALIGN BC=$MALI_COMPAT_EMULATE_BC RB2=$MALI_COMPAT_FAKE_ROBUSTNESS2 HEAP=$MALI_COMPAT_HEAP_SIZE_MB WINED3D=${PROTON_USE_WINED3D:-0} "'
-check wrapper-dxvk-defaults '^INFLIGHT=0 TRANSCODE=0 FL= TEXEL= BC=1 RB2=1 HEAP=4096 WINED3D=0 .*profile large' \
+SHOWENV='printf "INFLIGHT=$MALI_COMPAT_MAX_INFLIGHT TRANSCODE=$MALI_COMPAT_BC_TRANSCODE FL=$VKD3D_FEATURE_LEVEL CFG=${VKD3D_CONFIG:-} TEXEL=$MALI_COMPAT_FAKE_TEXEL_ALIGN BC=$MALI_COMPAT_EMULATE_BC RB2=$MALI_COMPAT_FAKE_ROBUSTNESS2 HEAP=$MALI_COMPAT_HEAP_SIZE_MB WINED3D=${PROTON_USE_WINED3D:-0} "'
+check wrapper-dxvk-defaults '^INFLIGHT=0 TRANSCODE=0 FL= CFG= TEXEL= BC=1 RB2=1 HEAP=4096 WINED3D=0 .*profile large' \
     sh -c "SteamGameId=w1 MALI_MEM_TOTAL_MB=15372 MALI_DXVK_LOG=$W/w1.log MALI_VKD3D_WATERMARK=0 MALI_VKD3D_MIN_FREE_KB=0 PROTON_USE_WINED3D=1 $GUARD sh $(WRAP mali-dxvk) sh -c '$SHOWENV; sleep 2 & wait'; sleep 1; cat $W/w1.log.wmark | tr '\\n' ' '"
-check wrapper-vkd3d-defaults '^INFLIGHT=3 TRANSCODE=1 FL=12_0 TEXEL=1 BC=1 RB2=1 HEAP=4096 WINED3D=0 .*profile large' \
+check wrapper-vkd3d-defaults '^INFLIGHT=16 TRANSCODE=1 FL=12_0 CFG=nodxr TEXEL=1 BC=1 RB2=1 HEAP=4096 WINED3D=0 .*profile large' \
     sh -c "SteamGameId=w2 MALI_MEM_TOTAL_MB=15372 MALI_VKD3D_LOG=$W/w2.log MALI_VKD3D_WATERMARK=0 MALI_VKD3D_MIN_FREE_KB=0 $GUARD sh $(WRAP mali-vkd3d) sh -c '$SHOWENV; sleep 2 & wait'; sleep 1; cat $W/w2.log.wmark | tr '\\n' ' '"
+check wrapper-vkd3d-dxr-optin '^CFG=single_queue ' \
+    sh -c "SteamGameId=w3 MALI_MEM_TOTAL_MB=15372 MALI_VKD3D_LOG=$W/w3.log MALI_VKD3D_WATERMARK=0 MALI_VKD3D_MIN_FREE_KB=0 MALI_VKD3D_NODXR=0 VKD3D_CONFIG=single_queue $GUARD sh $(WRAP mali-vkd3d) sh -c 'printf \"CFG=\$VKD3D_CONFIG \"; sleep 2 & wait'; sleep 1; cat $W/w3.log.wmark | tr '\\n' ' '"
+check guard-vkd3d-progtimeout '^DURING=5242880000 AFTER=2621440000 .*progress_timeout restored to 2621440000' \
+    sh -c "echo 2621440000 > $W/pt; SteamGameId=t4 MALI_VKD3D_LOG=$W/g4.log MALI_VKD3D_WATERMARK=0 MALI_VKD3D_MIN_FREE_KB=0 MALI_PROGRESS_TIMEOUT_SYSFS=$W/pt MALI_VKD3D_PROGRESS_TIMEOUT=5242880000 $GUARD sh $(WRAP mali-vkd3d) sh -c 'cat $W/pt > $W/pt.during; sleep 3 & wait'; sleep 3; printf 'DURING=%s AFTER=%s ' \"\$(cat $W/pt.during)\" \"\$(cat $W/pt)\"; cat $W/g4.log.wmark | tr '\\n' ' '"
 # ---- BC transcode disk cache (needs upstream etcpak's BC encoders, tools/lib.sh) ----
 ensure_etcpak > "$LOG/etcpak-clone.txt" 2>&1
 if [ -f "$ETCPAK/ProcessDxtc.cpp" ] && (

@@ -92,7 +92,7 @@ Mali has no BCn (`textureCompressionBC = false`), which DXVK and DX12 games requ
 | `MALI_COMPAT_CLAMP_NOATT=1` | vkd3d-proton gives attachment-less render passes 65536x65536 x256 layers; libmali's tiler fails (DEVICE_LOST) | area clamped to the largest viewport seen (power of 2, 512..16384), layers so that area x layers <= 2^30 |
 | `MALI_COMPAT_INIT_DESCRIPTORS=1` | a never-written storage buffer descriptor reads GPU VA 0 on Mali (fault); zero descriptors are harmless on AMD/NVIDIA | new descriptor sets are pre-filled with the dummy resources (200k descriptors ~1 ms) |
 | `MALI_COMPAT_PIPELINE_CACHE=<file>` | libmali has no on-disk shader cache: every pipeline recompiled on each launch | persistent `VkPipelineCache` (a cached pipeline is created ~40x faster), saved every 20 s and at exit; delete after a libmali update |
-| `MALI_COMPAT_MAX_INFLIGHT=N` | unbounded in-flight submits grow libmali's CSF command pool | throttles to N submits in flight |
+| `MALI_COMPAT_MAX_INFLIGHT=N` | unbounded in-flight submits grow libmali's CSF command pool | throttles to N submits in flight (up to 32; piggybacks the throttle fence onto submits with `VK_NULL_HANDLE` to avoid extra empty submits) |
 | `MALI_COMPAT_FAKE_MULTIVIEWPORT=0` | apps that really use viewport arrays (Blender EEVEE shadows) fault on the faked `multiViewport` | reports the real limit (1 viewport, feature off); default stays faked for DXVK/vkd3d |
 | `MALI_COMPAT_ZINK_SAFE=1` | some libmali extensions / Zink paths trigger CSF faults | hides them (host_image_copy, vertex_input_dynamic_state, extended_dynamic_state3, dynamic_rendering, maintenance6...). **Not** for vkd3d-proton, which requires some of them. |
 
